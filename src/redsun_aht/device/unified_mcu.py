@@ -193,6 +193,7 @@ class UnifiedMcu:
         self._operation = asyncio.Lock()
         self._write_lock = asyncio.Lock()
         self._identified = False
+        self._due = False
         self._uncertain = False
         self._active_id: int | None = None
         self._abort_sent = False
@@ -341,6 +342,50 @@ class UnifiedMcu:
             raise UnifiedMcuError("invalid preflight envelope")
         return frame
 
+    async def _due_position(self) -> int:
+        deadline = asyncio.get_running_loop().time() + 1.5
+        while True:
+            await self._exchange("zastate?", "ZA pending")
+            reply = await self._line()
+            match = re.fullmatch(r"ZA state_verified=1 position_tenths_deg=(-?[0-9]{1,5})", reply)
+            if match is not None:
+                return int(match[1])
+            if reply != "ZA state_verified=0":
+                raise UnifiedMcuError(f"Due did not verify a settled ZDT position: {reply!r}")
+            # A rejected verification emits a second line with diagnostic frame data.
+            try:
+                diagnostic = await self._line(timeout_s=0.3)
+            except TimeoutError:
+                pass
+            else:
+                if not diagnostic.startswith("ZA state_frame="):
+                    raise UnifiedMcuError(f"Unexpected Due verification diagnostic: {diagnostic!r}")
+            if asyncio.get_running_loop().time() >= deadline:
+                raise UnifiedMcuError("Due ZDT did not settle in time")
+            await asyncio.sleep(0.05)
+
+    async def read_due_position(self) -> int:
+        """Read the Due's verified, settled ZDT position in tenths of a degree."""
+        self._admit()
+        if not self._due:
+            raise UnifiedMcuError("The checked Due position query requires a Due endpoint")
+        async with self._operation:
+            return await self._due_position()
+
+    async def _shot_stage_preflight(self, definition: AngularStack) -> None:
+        if self._due:
+            await self._exchange("zacfg?", "ZA pending")
+            if await self._line() != "ZA config_verified=1":
+                raise UnifiedMcuError("Due reported unsupported ZDT configuration")
+            position = await self._due_position()
+            if not definition.lower <= position <= definition.upper:
+                raise UnifiedMcuError("Due ZDT position outside the shot envelope")
+        else:
+            config = await self._preflight("zasyncxconfig", "ZA config_hex=", 0x42, 24)
+            if (config[24], config[25], config[26]) != (0, 1, 0):
+                raise UnifiedMcuError("unsupported controller configuration")
+            await self._wait_stationary_preflight(definition)
+
     async def _wait_stationary_preflight(self, definition: AngularStack) -> None:
         """Wait briefly between runs for fresh controller-reported readiness."""
         deadline = asyncio.get_running_loop().time() + 1.0
@@ -429,6 +474,7 @@ class UnifiedMcu:
                 identity = await self._line()
                 if identity != (DUE_IDENTITY if due else IDENTITY):
                     raise UnifiedMcuError(f"unexpected firmware identity: {identity!r}")
+                self._due = due
                 self._identified = True
             except BaseException:
                 self._uncertain = True
@@ -578,6 +624,7 @@ class UnifiedMcu:
         snap_timeout_s: float = 20.0,
         bind_stage: bool = True,
         hold_illumination: bool = False,
+        shot_intensity: int | None = None,
     ) -> None:
         """Run one configured MCU shot sequence with one host snap per ready event.
 
@@ -595,6 +642,9 @@ class UnifiedMcu:
             raise ValueError("shots per plane must be 1..64")
         if not 0 < snap_timeout_s < 30:
             raise ValueError("snap timeout must be positive and below firmware timeout")
+        if shot_intensity is not None and (type(shot_intensity) is not int or not 0 <= shot_intensity <= 255):
+            raise ValueError("Shot intensity must be a byte")
+        intensity_suffix = "" if shot_intensity is None else f" {shot_intensity}"
         patterns = tuple(patterns)
         if len(patterns) != definition.count * shots_per_plane or any(
             type(value) is not int or not 1 <= value <= 5 for value in patterns
@@ -622,12 +672,7 @@ class UnifiedMcu:
                 config_sent = True  # The response can be lost after configuration.
                 await self._exchange(config_line, "SHOT configured")
                 if bind_stage:
-                    config = await self._preflight(
-                        "zasyncxconfig", "ZA config_hex=", 0x42, 24
-                    )
-                    if (config[24], config[25], config[26]) != (0, 1, 0):
-                        raise UnifiedMcuError("unsupported controller configuration")
-                    await self._wait_stationary_preflight(definition)
+                    await self._shot_stage_preflight(definition)
                 armed = True  # The command may be accepted even if its reply is lost.
                 await self._exchange(
                     f"SHOTARM {definition.run_id}", "SHOT armed_host_asserted"
@@ -635,7 +680,7 @@ class UnifiedMcu:
                 for index, pattern in enumerate(patterns):
                     plane = index // shots_per_plane
                     target = definition.first + definition.step * plane
-                    await self._write(f"SHOT {definition.run_id} {index} {pattern}")
+                    await self._write(f"SHOT {definition.run_id} {index} {pattern}{intensity_suffix}")
                     event = await self._line(timeout_s=9.0)
                     if (
                         event

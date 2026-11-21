@@ -9,9 +9,10 @@ import time
 from collections.abc import Callable, Mapping, Sequence
 from pathlib import Path
 from secrets import randbelow
-from typing import Any, Literal, get_args
+from typing import Annotated, Any, Literal, get_args
 from uuid import uuid4
 
+from annotated_types import Interval
 from bluesky import plan_stubs as bps
 from bluesky import preprocessors as bpp
 from bluesky.protocols import DataKey, Reading
@@ -28,7 +29,8 @@ from redsun_aht.device.mmcore.camera import MMCamera
 from redsun_aht.device.software_stepped_plan import _Plane
 from redsun_aht.device.unimmcore_triggered_camera import UniMMCoreTriggeredCamera
 from redsun_aht.plans.dpct import _bounded_call
-from redsun_aht.plans.hand_eye import HAND_EYE_AXES, calibration_waypoints, signed_offsets
+from redsun_aht.plans.hand_eye import HAND_EYE_AXES, calibration_waypoints, prismatic_focus_path
+from redsun_aht.plans.xy_multichannel import acquire_xy_multichannel, extent_search_offsets, xy_tile_offsets
 from redsun_aht.robotic.device.asi._service import AsiFilterWheel, AsiSerialStage
 from redsun_aht.robotic.device.auxiliary import LumencorSpectra, UnifiedEmmsh
 from redsun_aht.robotic.device.workcell_webcam import WorkcellWebcam
@@ -41,6 +43,7 @@ from redsun_aht.robotic.device.due_stack import (
     wait_due_stack,
 )
 from redsun_aht.storage.writer import FrameStamp, RunFrameStore, local_store_path
+from redsun_aht.robotic.slar import reconstruct_capture
 
 Channel = Literal["off", "brightfield", "514_teal", "640_red", "470_cyan", "561_green",
                   "445_blue", "395_violet"]
@@ -77,6 +80,8 @@ class ArhPresenter:
         include_due_software_stack: bool = True,
         include_due_dpct: bool = True,
         include_workcell: bool = False,
+        slar_python: str | None = None,
+        slar_environment: Mapping[str, str] | None = None,
     ) -> None:
         self.name = name
         self._due_capture_factory = due_capture_factory
@@ -86,6 +91,8 @@ class ArhPresenter:
         self._include_due_software_stack = include_due_software_stack
         self._include_due_dpct = include_due_dpct
         self._include_workcell = include_workcell
+        self._slar_python = slar_python
+        self._slar_environment = slar_environment
         self.preview_frame: Callable[[Mapping[str, Reading[Any]]], None] | None = None
 
     def _publish_preview(self, key: str, pixels: NDArray[Any]) -> None:
@@ -104,12 +111,16 @@ class ArhPresenter:
             "filter_wheel_slot": {"plan": self.wheel_slot},
         }
 
+        if self._slar_python:
+            plans["arh_reconstruct_capture"] = {"plan": self.reconstruct_capture}
         if self._include_workcell:
             plans["workcell_snap"] = {"plan": self.workcell_snap}
             plans["workcell_record"] = {"plan": self.workcell_record}
         if not self._include_due_plans:
             return plans
         plans.update({
+            "arh_xy_multichannel": {"plan": self.xy_multichannel},
+            "arh_sample_extent_search": {"plan": self.sample_extent_search},
             "emmsh_rotary_target": {"plan": self.rotary_target},
             "emmsh_rotary_jog": {"plan": self.rotary_jog},
             "emmsh_stop": {"plan": self.rotary_stop},
@@ -134,6 +145,50 @@ class ArhPresenter:
         if self._due_capture_factory is not None and self._due_store_uri is not None:
             plans["due_z_stack"] = {"plan": self.due_z_stack}
         return plans
+
+    def reconstruct_capture(
+        self, manifest_path: str, output_dir: str, log_path: str,
+        steps: int = 2, backend: Literal["cpu", "cupy"] = "cpu",
+        device: str = "cuda:0", max_voxels: int = 128**3,
+        timeout_s: float = 300,
+    ) -> MsgGenerator[str]:
+        """Reconstruct a completed capture with the configured SLAR interpreter."""
+        if not self._slar_python:
+            raise RuntimeError("Configure slar_python on the ARH presenter")
+        if not math.isfinite(timeout_s) or timeout_s <= 0:
+            raise ValueError("timeout_s must be finite and positive")
+        manifest = str(Path(manifest_path).resolve())
+        output = str(Path(output_dir).resolve())
+        log = str(Path(log_path).resolve())
+        python = self._slar_python
+
+        async def execute() -> dict[str, Any]:
+            return await reconstruct_capture(
+                python, manifest, output, log_path=log,
+                steps=steps, backend=backend, device=device,
+                max_voxels=max_voxels, environment=self._slar_environment,
+            )
+
+        def run() -> MsgGenerator[str]:
+            receipt = yield from _bounded_call(
+                execute, timeout_s=timeout_s, what="SLAR completed-capture replay",
+            )
+            receipt_path = str(Path(output) / "receipt.json")
+            reading = _ReconstructionReading({
+                "receipt_path": receipt_path,
+                "manifest_sha256": receipt["manifest_sha256"],
+                "backend": receipt["backend"], "route": receipt["route"],
+            })
+            yield from bps.create(name="reconstruction")
+            yield from bps.read(reading)
+            yield from bps.save()
+            return receipt_path
+
+        return (yield from bpp.run_wrapper(run(), md={
+            "plan_name": "arh_reconstruct_capture", "manifest_path": manifest,
+            "reconstruction_output": output, "worker_log": log,
+            "reconstruction_steps": steps, "reconstruction_backend": backend,
+        }))
 
     def _workcell_image(self, webcam: WorkcellWebcam) -> MsgGenerator[str]:
         async def snap() -> str:
@@ -482,6 +537,8 @@ class ArhPresenter:
         first_tenths_deg: int, step_tenths_deg: int, count: int,
         lower_tenths_deg: int, upper_tenths_deg: int,
         confirm_exclusive_camera: bool = False,
+        backend: Literal["shots", "legacy"] = "shots",
+        shot_panel_intensity: Annotated[int, Interval(ge=0, le=255)] = 0,
     ) -> MsgGenerator[None]:
         """Save one software snap per settled Due ZDT plane.
 
@@ -490,6 +547,10 @@ class ArhPresenter:
         """
         if confirm_exclusive_camera is not True:
             raise ValueError("Confirm that the camera is reserved for software snaps")
+        if backend not in ("shots", "legacy"):
+            raise ValueError("Select the SHOT or legacy ZDT backend")
+        if type(shot_panel_intensity) is not int or not 0 <= shot_panel_intensity <= 255:
+            raise ValueError("SHOT panel intensity must be a byte")
         definition = dict(run_id=run_id, first=first_tenths_deg, step=step_tenths_deg,
                           count=count, lower=lower_tenths_deg, upper=upper_tenths_deg)
         validate_due_geometry(definition)
@@ -510,8 +571,10 @@ class ArhPresenter:
             store = None
             previous_count = None
             try:
-                request = json.dumps({**definition, "camera_ready": True, "software": True})
-                yield from bps.abs_set(mcu.zdt_start, request, wait=True, timeout=10)
+                request = {**definition, "camera_ready": True, "software": True}
+                if backend == "shots":
+                    request.update(backend="shots", shot_panel_intensity=shot_panel_intensity)
+                yield from bps.abs_set(mcu.zdt_start, json.dumps(request), wait=True, timeout=10)
                 for index in range(count):
                     yield from wait_plane(index)
                     frame_count, pixels = yield from self._snap(camera)
@@ -546,7 +609,7 @@ class ArhPresenter:
                     store.close()
 
         yield from bpp.run_wrapper(capture(), md={
-            "mode": "due_software_z_stack", "definition": definition,
+            "mode": "due_software_z_stack", "definition": definition, "zdt_backend": backend,
             "store_uri": uri, "capture_id": capture_id, "detector": camera.name,
             "zdt_lead_mm_per_rev": 1.0,
             "nominal_z_targets_um": tuple(
@@ -559,8 +622,14 @@ class ArhPresenter:
         """Select the Spectra channel. The service closes the shutter on change."""
         yield from bps.abs_set(light.channel, channel, wait=True, timeout=10)
 
-    def spectra_intensity(self, light: LumencorSpectra, intensity: int) -> MsgGenerator[None]:
+    def spectra_intensity(
+        self,
+        light: LumencorSpectra,
+        intensity: Annotated[int, Interval(ge=0, le=100), {"label": "Intensity (%)"}],
+    ) -> MsgGenerator[None]:
         """Set the active Spectra channel intensity in percent."""
+        if type(intensity) is not int or not 0 <= intensity <= 100:
+            raise ValueError("Spectra intensity must be an integer from 0 to 100 percent")
         yield from bps.abs_set(light.intensity, intensity, wait=True, timeout=10)
 
     def shutter(self, light: LumencorSpectra, opened: bool = False) -> MsgGenerator[None]:
@@ -837,6 +906,65 @@ class ArhPresenter:
             raise RuntimeError("Camera snap returned no pixels")
         return count, pixels
 
+    def xy_multichannel(
+        self, stage: AsiSerialStage, camera: MMCamera, mcu: UnifiedEmmsh,
+        light: LumencorSpectra, wheel: AsiFilterWheel,
+        columns: Annotated[int, Interval(ge=1, le=9)] = 3,
+        rows: Annotated[int, Interval(ge=1, le=9)] = 3,
+        pitch_um: Annotated[float, Interval(ge=25, le=350)] = 250.0,
+        excitation_pct: Annotated[int, Interval(ge=1, le=100)] = 100,
+        settle_s: Annotated[float, Interval(ge=0, le=5)] = 0.2,
+        confirm_exclusive_camera: bool = False,
+    ) -> MsgGenerator[None]:
+        """Capture paired DCAM fluorescence and transmission on a fixed-focus XY grid."""
+        if confirm_exclusive_camera is not True:
+            raise ValueError("Confirm that the camera is reserved for software snaps")
+        if type(excitation_pct) is not int or not 1 <= excitation_pct <= 100:
+            raise ValueError("Excitation must be an integer from 1 to 100 percent")
+        if not math.isfinite(settle_s) or not 0 <= settle_s <= 5:
+            raise ValueError("Settle time must be 0–5 seconds")
+        offsets = xy_tile_offsets(columns, rows, pitch_um)
+        yield from acquire_xy_multichannel(
+            self, stage, camera, mcu, light, wheel, offsets,
+            intensity_pct=excitation_pct, settle_s=settle_s,
+            filter_slots=(FILTER_SLOTS.index("518BP32"), FILTER_SLOTS.index("open")),
+        )
+
+    def sample_extent_search(
+        self, stage: AsiSerialStage, camera: MMCamera, mcu: UnifiedEmmsh,
+        light: LumencorSpectra, wheel: AsiFilterWheel,
+        direction: Literal["+X", "-X", "+Y", "-Y"] = "+Y",
+        start_um: Annotated[float, Interval(ge=0, le=980)] = 0.0,
+        reach_um: Annotated[float, Interval(gt=0, le=980)] = 950.0,
+        pitch_um: Annotated[float, Interval(ge=25, le=350)] = 275.0,
+        cross_track_tiles: Annotated[int, Interval(ge=1, le=9)] = 5,
+        excitation_pct: Annotated[int, Interval(ge=1, le=100)] = 100,
+        fluorescence_margin_dn: Annotated[float, Interval(gt=0, le=65535)] = 18.0,
+        fluorescence_min_area_px: Annotated[int, Interval(ge=1)] = 1600,
+        confirm_exclusive_camera: bool = False,
+        slar_scout_path: str = "",
+    ) -> MsgGenerator[None]:
+        """Survey one sample side in paired overlapping strips at fixed focus."""
+        if confirm_exclusive_camera is not True:
+            raise ValueError("Confirm that the camera is reserved for software snaps")
+        if type(excitation_pct) is not int or not 1 <= excitation_pct <= 100:
+            raise ValueError("Excitation must be an integer from 1 to 100 percent")
+        if not 0 < fluorescence_margin_dn <= 65535:
+            raise ValueError("Fluorescence margin must be positive and at most 65535 DN")
+        if type(fluorescence_min_area_px) is not int or fluorescence_min_area_px < 1:
+            raise ValueError("Minimum component area must be a positive pixel count")
+        offsets = extent_search_offsets(direction, start_um, reach_um, pitch_um, cross_track_tiles)
+        yield from acquire_xy_multichannel(
+            self, stage, camera, mcu, light, wheel, offsets,
+            intensity_pct=excitation_pct, settle_s=0.2,
+            filter_slots=(FILTER_SLOTS.index("518BP32"), FILTER_SLOTS.index("open")),
+            slar_scout_path=slar_scout_path,
+            extent_search=dict(direction=direction, start_um=start_um, reach_um=reach_um,
+                               pitch_um=pitch_um, cross_track_tiles=cross_track_tiles,
+                               fluorescence_margin_dn=fluorescence_margin_dn,
+                               fluorescence_min_area_px=fluorescence_min_area_px),
+        )
+
     def hand_eye_3d(
         self, stage: AsiSerialStage, camera: MMCamera,
         xy_step_um: float = 50.0, z_step_um: float = 2.0,
@@ -845,14 +973,19 @@ class ArhPresenter:
         preview_only: bool = False,
         preview_path: str = "",
         simulator_review_path: str = "",
+        focus_planes: int = 0,
     ) -> MsgGenerator[None]:
-        """Acquire an anchor and six signed XYZ offsets on a fixed 3D fiducial."""
+        """Acquire signed XYZ samples or focus stacks on a fixed 3D fiducial."""
         if not preview_only and confirm_exclusive_camera is not True:
             raise ValueError("Confirm the camera is reserved and the fiducial is in view")
         if preview_only and preview_path:
             raise ValueError("Choose either to export a preview or to capture using one")
         if simulator_review_path and (preview_only or not preview_path):
             raise ValueError("A simulator review requires its original preview file")
+        if type(focus_planes) is not int:
+            raise ValueError("Focus plane count must be an integer")
+        if focus_planes and not preview_only and not simulator_review_path:
+            raise ValueError("Focus stack acquisition requires a reviewed preview")
         if any(not math.isfinite(step) or not 1 <= step <= 500 for step in (xy_step_um, z_step_um)):
             raise ValueError("Calibration steps must be between 1 and 500 µm")
         axes = [stage.axis[key] for key in "xyz"]
@@ -881,10 +1014,14 @@ class ArhPresenter:
                 (sample_x, sample_y, sample_z), strict=True,
             ) if selected
         }
-        poses = tuple(signed_offsets("arh", steps))
+        focus_path = prismatic_focus_path(steps, focus_planes) if focus_planes else None
+        waypoints = focus_path.waypoints if focus_path else calibration_waypoints("arh", steps)
+        capture_indices = focus_path.captures if focus_path else (0, *range(1, len(waypoints), 2))
+        frame_index_by_waypoint = {waypoint: frame for frame, waypoint in enumerate(capture_indices)}
         backlash = {**xy_backlash_um, "z": z_backlash_um}
-        for axis, value, (low, high) in zip("xyz", origin, bounds, strict=True):
-            margin = steps[axis] + backlash[axis] if axis in steps else 0.0
+        for index, (axis, value, (low, high)) in enumerate(zip("xyz", origin, bounds, strict=True)):
+            extent = max(abs(pose[index]) for pose in waypoints)
+            margin = extent + backlash[axis] if extent else 0.0
             if (not all(map(math.isfinite, (value, low, high)))
                     or not low <= value - margin <= value + margin <= high):
                 raise ValueError(f"Calibration path including backlash exceeds LX4000 {axis.upper()} travel limits")
@@ -897,8 +1034,8 @@ class ArhPresenter:
             "instrument": "arh", "calibration_axes": list(steps),
             "waypoint_axes": HAND_EYE_AXES["arh"],
             "waypoint_units": ("um", "um", "um", "deg", "deg", "deg"),
-            "relative_waypoints": calibration_waypoints("arh", steps),
-            "capture_waypoint_indices": (0, *range(1, 2 * len(poses) - 1, 2)),
+            "relative_waypoints": waypoints,
+            "capture_waypoint_indices": capture_indices,
             "xy_backlash_um": xy_backlash_um,
             "z_backlash_um": z_backlash_um,
             "travel_limits_um": dict(zip("xyz", bounds, strict=True)),
@@ -909,6 +1046,19 @@ class ArhPresenter:
             "waypoint_axes", "waypoint_units", "relative_waypoints", "capture_waypoint_indices",
             "xy_backlash_um", "z_backlash_um", "travel_limits_um",
         )
+        if focus_path:
+            metadata.update({
+                "focus_path_schema": "redsun.hand_eye.prismatic_focus.v1",
+                "focus_planes": focus_planes,
+                "focus_frame_labels": focus_path.frames,
+                "focus_frame_label_fields": ("site", "role", "plane"),
+                "position_provenance": "lx4000_encoder",
+                "exposure_ms": float((yield from bps.rd(camera.exposure))),
+                "roi": str((yield from bps.rd(camera.roi))),
+            })
+            path_fields += (
+                "focus_path_schema", "focus_planes", "focus_frame_labels", "focus_frame_label_fields", "exposure_ms", "roi",
+            )
         path_data = json.loads(json.dumps({key: metadata[key] for key in path_fields}))
         if preview_only:
             path = local_store_path(uri).with_suffix(".hand_eye_path.json")
@@ -924,9 +1074,10 @@ class ArhPresenter:
             return
 
         if preview_path:
+            preview_size_limit = 32768 if focus_path else 16384
             with Path(preview_path).open("rb") as source:
-                contents = source.read(16385)
-            if len(contents) > 16384:
+                contents = source.read(preview_size_limit + 1)
+            if len(contents) > preview_size_limit:
                 raise ValueError("Hand-eye preview exceeds the expected file size")
             preview = json.loads(contents)
             if not isinstance(preview, dict):
@@ -954,6 +1105,8 @@ class ArhPresenter:
             checked_paths = review.get("checked_paths", ["nominal"])
             if checked_paths not in (["nominal"], ["nominal", "backlash_-1", "backlash_+1"]):
                 raise ValueError("Simulator review has an incomplete or unknown path list")
+            if focus_path and checked_paths != ["nominal", "backlash_-1", "backlash_+1"]:
+                raise ValueError("Focus stack review must include both backlash paths")
             metadata["simulator_review_sha256"] = hashlib.sha256(review_bytes).hexdigest()
             metadata["simulator_checked_paths"] = checked_paths
             metadata["simulator_review_file"] = "simulator_review.json"
@@ -968,16 +1121,19 @@ class ArhPresenter:
             if preview_path and (yield from read_position()) != origin:
                 raise RuntimeError("LX4000 origin changed after checking the hand-eye preview")
             try:
-                for index, (axis_name, offset) in enumerate(poses):
-                    axis = "xyz".index(axis_name) if axis_name is not None else None
-                    target = list(origin)
-                    if axis is not None:
-                        target[axis] += offset
-                        yield from bps.abs_set(axes[axis], target[axis], wait=True, timeout=60)
+                for waypoint, offsets in enumerate(waypoints):
+                    target = [value + offset for value, offset in zip(origin, offsets[:3], strict=True)]
+                    if waypoint:
+                        for axis, (prior, offset) in enumerate(zip(waypoints[waypoint - 1][:3], offsets[:3], strict=True)):
+                            if prior != offset:
+                                yield from bps.abs_set(axes[axis], target[axis], wait=True, timeout=60)
                     before = yield from read_position()
                     if any(not math.isfinite(a) or abs(a - b) > 0.5
                            for a, b in zip(before, target, strict=True)):
                         raise RuntimeError(f"LX4000 did not settle near calibration target {target}")
+                    if waypoint not in frame_index_by_waypoint:
+                        continue
+                    index = frame_index_by_waypoint[waypoint]
                     count, pixels = yield from self._snap(camera)
                     after = yield from read_position()
                     if (any(not math.isfinite(value) for value in (*before, *after))
@@ -987,21 +1143,15 @@ class ArhPresenter:
                         raise RuntimeError("Calibration camera snap count is discontinuous")
                     previous = count
                     if store is None:
-                        store = RunFrameStore(uri, "software_snap", pixels, planned_frames=len(poses),
+                        store = RunFrameStore(uri, "software_snap", pixels, planned_frames=len(capture_indices),
                                               run=run, detector_id=camera.name)
                     frame = store.append(pixels, stamp=FrameStamp(scan_index=index))
                     self._publish_preview(camera.buffer.name, pixels)
                     yield from bps.create(name="hand_eye")
-                    point.update(frame, 2 * index - 1 if index else 0, count, target, before, after)
-                    observations.append(point.values)
+                    point.update(frame, waypoint, count, target, before, after)
+                    observations.append({**point.values, "recorded_at_unix_s": time.time()})
                     yield from bps.read(point)
                     yield from bps.save()
-                    if axis is not None:
-                        yield from bps.abs_set(axes[axis], origin[axis], wait=True, timeout=60)
-                        returned = yield from read_position()
-                        if any(not math.isfinite(a) or abs(a - b) > 0.5
-                               for a, b in zip(returned, origin, strict=True)):
-                            raise RuntimeError(f"LX4000 did not return to calibration origin {origin}")
             except GeneratorExit:
                 raise
             except BaseException as error:
@@ -1217,6 +1367,22 @@ class _WorkcellRotaryReading:
         return {key: {"source": "ARH:workcell-rotary", "dtype": dtype, "shape": []}
                 for key, dtype in (("phase", "string"), ("workcell_image_path", "string"),
                                    ("commanded_steps", "integer"))}
+
+
+class _ReconstructionReading:
+    name = "slar_reconstruction"
+
+    def __init__(self, values: dict[str, str]) -> None:
+        self.values = values
+
+    def read(self) -> dict[str, Reading[Any]]:
+        now = time.time()
+        return {key: {"value": value, "timestamp": now}
+                for key, value in self.values.items()}
+
+    def describe(self) -> dict[str, DataKey]:
+        return {key: {"source": "SLAR:completed-capture", "dtype": "string", "shape": []}
+                for key in self.values}
 
 
 class _DueStackStatusReading:

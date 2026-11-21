@@ -11,7 +11,7 @@ Changed for :mod:`redsun_aht`:
 - The storage capture is this package's :func:`redsun_aht.plans.live.live_stream`
   and the prepare step is :func:`redsun_aht.plans.live.prepare_live_stream`; the
   searching bundle's nested-capture wrapper and its planner contract are gone.
-  The outer run is closed in a ``finally`` here, where the donor left it to its
+  The outer run is closed during cleanup here, where the donor left it to its
   session framework, so a plain engine teardown and a session teardown produce
   the same documents.
 - ``plan_map`` returns the plan itself rather than a wrapped plan entry: the
@@ -398,6 +398,7 @@ class DetectorPresenter(DocumentRouter, Loggable):
         trigger_info = TriggerInfo(number_of_events=0 if write_forever else frames)
 
         parent = yield from bps.open_run()
+        closing = False
         try:
             # live visualization travels as Event documents, so the viewer sees
             # frames through the same document sequence as everything else
@@ -429,6 +430,8 @@ class DetectorPresenter(DocumentRouter, Loggable):
                         selected, trigger_info, LIVE_STREAM, declare=False
                     )
                     action = yield from self.actions.wait(stream)
+                except GeneratorExit:
+                    raise
                 except BaseException:
                     yield from bps.unstage_all(*selected)
                     raise
@@ -448,8 +451,12 @@ class DetectorPresenter(DocumentRouter, Loggable):
                     self.logger.info(f"live_stream: finished writing {names}")
                 finally:
                     self.actions.done(action)
+        except GeneratorExit:
+            closing = True
+            raise
         finally:
-            yield from bps.close_run()
+            if not closing:
+                yield from bps.close_run()
 
     def detector_layer_specs(self) -> dict[str, dict[str, Any]]:
         """Return the layer spec of every detector.

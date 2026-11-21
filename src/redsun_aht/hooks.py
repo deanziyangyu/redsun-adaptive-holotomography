@@ -21,10 +21,11 @@ Changed for :mod:`redsun_aht`:
 
 from __future__ import annotations
 
-from collections.abc import Callable
 from typing import TYPE_CHECKING, Any, cast
 
 if TYPE_CHECKING:
+    from collections.abc import Callable
+
     from napari.components import ViewerModel
     from qtpy.QtWidgets import QApplication
 
@@ -45,7 +46,7 @@ class NapariApplication:
     def __init__(self) -> None:
         self._viewer: ViewerModel | None = None
         self._qt_viewer: Any | None = None
-        self._remove_viewer_provider: Callable[[], None] | None = None
+        self._remove_viewer_providers: Callable[[], None] | None = None
 
     def create_application(self, argv: list[str]) -> QApplication:
         """Return napari's application and make the session's viewer.
@@ -65,17 +66,22 @@ class NapariApplication:
         from napari._app_model import get_app_model
         from napari._qt.qt_event_loop import get_qapp
         from napari._qt.qt_viewer import QtViewer
-        from napari.components import ViewerModel
+        from napari.components import LayerList, ViewerModel
 
         application = cast("QApplication", get_qapp())
         if self._viewer is None:
             self._viewer = ViewerModel(
                 title="aht-viewer", ndisplay=2, order=(), axis_labels=()
             )
-            store = get_app_model().injection_store
-            provider = store.register_provider(lambda: self._viewer, ViewerModel)
-            self._remove_viewer_provider = provider.cleanup
             try:
+                store = get_app_model().injection_store
+                providers = store.register(
+                    providers={
+                        ViewerModel: lambda: self.viewer,
+                        LayerList: lambda: self.viewer.layers,
+                    }
+                )
+                self._remove_viewer_providers = providers.cleanup
                 self._qt_viewer = QtViewer(self._viewer, show_welcome_screen=False)
             except BaseException:
                 self.close()
@@ -118,9 +124,9 @@ class NapariApplication:
         self._viewer = None
         self._qt_viewer = None
         try:
-            if self._remove_viewer_provider is not None:
-                self._remove_viewer_provider()
-                self._remove_viewer_provider = None
+            if self._remove_viewer_providers is not None:
+                self._remove_viewer_providers()
+                self._remove_viewer_providers = None
             if viewer is not None:
                 viewer.layers.clear()
             if qt_viewer is not None:

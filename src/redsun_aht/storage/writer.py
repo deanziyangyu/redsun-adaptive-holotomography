@@ -169,7 +169,7 @@ def frame_checksum(frame: NDArray[Any]) -> str:
         Lowercase hexadecimal SHA-256, exactly what a manifest records.
     """
     pixels = np.ascontiguousarray(np.asarray(frame))
-    return hashlib.sha256(pixels.tobytes()).hexdigest()
+    return hashlib.sha256(pixels.reshape(-1)).hexdigest()
 
 
 def frames_checksum(frames: Iterable[NDArray[Any]]) -> str:
@@ -182,7 +182,7 @@ def frames_checksum(frames: Iterable[NDArray[Any]]) -> str:
     """
     digest = hashlib.sha256()
     for frame in frames:
-        digest.update(np.ascontiguousarray(np.asarray(frame)).tobytes())
+        digest.update(np.ascontiguousarray(np.asarray(frame)).reshape(-1))
     return digest.hexdigest()
 
 
@@ -1208,7 +1208,7 @@ class RunFrameStore:
             else record.setting_revision
         )
         contiguous = np.ascontiguousarray(pixels)
-        pixels_bytes = contiguous.tobytes()
+        pixels_bytes = contiguous.reshape(-1)
         entry = FrameEntry(
             index=index,
             checksum=hashlib.sha256(pixels_bytes).hexdigest(),
@@ -1299,7 +1299,7 @@ class RunFrameStore:
         first = self._frames_written
         pixels = np.ascontiguousarray(np.stack(arrays))
         stamp = FrameStamp()
-        raw_frames = [pixels[i].tobytes() for i in range(len(arrays))]
+        raw_frames = [memoryview(frame).cast("B") for frame in pixels]
         entries = [
             FrameEntry(
                 index=first + i,

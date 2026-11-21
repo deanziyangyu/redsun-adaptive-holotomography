@@ -114,7 +114,7 @@ class TestArhDesktopReadback(unittest.IsolatedAsyncioTestCase):
         widget = SimpleNamespace(
             placement=ArhControls.placement, setObjectName=Mock(),
             confirm_rotary_zero=Mock(), _load_led_map=Mock(),
-            _confirm_dynamic_dpct=Mock(),
+            _confirm_dynamic_dpct=Mock(), _apply_spectra_intensity=Mock(),
         )
         widget.set_led_array_capability = ArhControls.set_led_array_capability.__get__(widget)
         fake_super = lambda: SimpleNamespace(__init__=Mock())
@@ -127,42 +127,51 @@ class TestArhDesktopReadback(unittest.IsolatedAsyncioTestCase):
         widget._led_pixel.setRange.assert_called_with(0, 60)
         widget._led_map_button.setEnabled.assert_called_with(True)
 
-    def test_napari_grid_action_injects_embedded_viewer_until_close(self):
+    def test_napari_actions_inject_embedded_viewer_and_layers_until_close(self):
         from napari._app_model import get_app_model
         from napari._qt import qt_event_loop, qt_viewer
-        from napari.components import ViewerModel
+        from napari.components import LayerList, ViewerModel
+        from napari.layers._layer_actions import _are_bounding_boxes_visible
         from napari.utils.action_manager import action_manager
         from redsun_aht import hooks
 
         # Supply a stand-in model and widget without creating a Qt application.
         viewer = SimpleNamespace(
             canvas=SimpleNamespace(grid=SimpleNamespace(enabled=False, stride=1)),
-            layers=[],
+            layers=LayerList(),
         )
         hook = hooks.NapariApplication()
         store = get_app_model().injection_store
         before = store.provide(ViewerModel)
+        before_layers = store.provide(LayerList)
+        register_providers = store.register
         with (
             patch.object(qt_event_loop, "get_qapp", return_value=object()),
             patch.object(qt_viewer, "QtViewer", return_value=Mock()),
             patch("napari.components.ViewerModel", Mock(return_value=viewer)) as model_factory,
-            patch.object(store, "register_provider", wraps=store.register_provider) as register,
         ):
-            register.side_effect = lambda provider, _: store.register(
-                providers={ViewerModel: provider}
-            )
-            try:
-                hook.create_application([])
-                hook.create_application([])
-                model_factory.assert_called_once()
-                register.assert_called_once()
-                action_manager.trigger("napari:toggle_grid")
-                self.assertTrue(viewer.canvas.grid.enabled)
-                action_manager.trigger("napari:toggle_grid")
-                self.assertFalse(viewer.canvas.grid.enabled)
-            finally:
-                hook.close()
+            def register_for_real_viewer_type(*, providers):
+                providers[ViewerModel] = providers.pop(model_factory)
+                return register_providers(providers=providers)
+
+            with patch.object(
+                store, "register", side_effect=register_for_real_viewer_type
+            ) as register:
+                try:
+                    hook.create_application([])
+                    hook.create_application([])
+                    model_factory.assert_called_once()
+                    register.assert_called_once()
+                    self.assertIs(store.provide(LayerList), viewer.layers)
+                    self.assertFalse(store.inject(_are_bounding_boxes_visible)())
+                    action_manager.trigger("napari:toggle_grid")
+                    self.assertTrue(viewer.canvas.grid.enabled)
+                    action_manager.trigger("napari:toggle_grid")
+                    self.assertFalse(viewer.canvas.grid.enabled)
+                finally:
+                    hook.close()
         self.assertIs(store.provide(ViewerModel), before)
+        self.assertIs(store.provide(LayerList), before_layers)
 
     def test_shutdown_accepts_viewer_already_destroyed_by_qt_parent(self):
         from redsun_aht import hooks
@@ -405,6 +414,43 @@ class TestArhDesktopReadback(unittest.IsolatedAsyncioTestCase):
                     with self.assertRaisesRegex(RuntimeError, "Select an illumination preset"):
                         controller.write("shutter", True)
                     core.setShutterOpen.assert_not_called()
+
+    def test_spectra_and_arduino_intensity_use_separate_commands(self):
+        from redsun_aht.view import arh
+
+        panel = SimpleNamespace(
+            setObjectName=Mock(), confirm_rotary_zero=Mock(), _load_led_map=Mock(),
+            _confirm_dynamic_dpct=Mock(), set_led_array_capability=Mock(), launch=Mock(),
+        )
+        panel._apply_spectra_intensity = ArhControls._apply_spectra_intensity.__get__(panel)
+        panel._apply_led = ArhControls._apply_led.__get__(panel)
+        widgets = Mock()
+        widgets.QSpinBox.side_effect = lambda parent: Mock()
+        widgets.QPushButton.side_effect = lambda label, parent: Mock()
+        fake_super = lambda: SimpleNamespace(__init__=Mock())
+        with patch.object(arh, "QtW", widgets), patch.object(arh, "super", fake_super, create=True):
+            ArhControls.__init__(panel, "hardware_widget", Mock())
+
+        led_grid = widgets.QGridLayout.return_value
+        led_intensity = next(
+            call.args[0] for call in led_grid.addWidget.call_args_list if call.args[1:] == (5, 1)
+        )
+        led_button = next(
+            call.args[0] for call in led_grid.addWidget.call_args_list if call.args[1:] == (5, 2)
+        )
+        panel._intensity.setRange.assert_called_once_with(0, 100)
+        panel._intensity.value.return_value = 37
+        led_intensity.setValue.assert_called_once_with(255)
+        led_intensity.value.return_value = 255
+
+        panel._set_intensity.clicked.connect.call_args.args[0]()
+        panel.launch.assert_called_once_with("spectra_intensity", light="illumination", intensity=37)
+        panel.launch.reset_mock()
+
+        led_button.clicked.connect.call_args.args[0]()
+        panel.launch.assert_called_once_with(
+            "emmsh_led_array", mcu="mcu", request='{"action":"intensity","value":255}'
+        )
 
     async def test_travel_limits_require_three_ordered_finite_intervals(self):
         xy = AsyncMock(return_value='{"x": [-1000, 1000], "y": [-500, 1500]}')

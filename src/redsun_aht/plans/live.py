@@ -123,6 +123,7 @@ def teardown_live_stream(
     """
     _validate_live_stream_inputs(detectors, stream_name, flush_period_s)
     group = uuid4().hex
+    closing = False
     try:
         for detector in detectors:
             status = yield from bps.complete(detector, wait=False, group=group)
@@ -137,8 +138,12 @@ def teardown_live_stream(
             if on_flush is not None:
                 for detector in detectors:
                     yield from on_flush(detector)
+    except GeneratorExit:
+        closing = True
+        raise
     finally:
-        yield from bps.unstage_all(*detectors)
+        if not closing:
+            yield from bps.unstage_all(*detectors)
 
 
 def collect_while_waiting_plan(
@@ -245,7 +250,8 @@ def live_stream(
     can stay open under the default key. The normal message order is the donor's:
     open the run, declare the stream, kick off, wait on ``until``, complete,
     collect and unstage, then close the run. Failed declaration or kickoff
-    unstages the detectors; all paths after opening close the nested run.
+    unstages the detectors and closes the nested run. On a hard halt, the
+    generator closes without yielding messages and the RunEngine owns cleanup.
     """
     _validate_live_stream_inputs(detectors, stream_name, flush_period_s)
     if parent is not None and (not isinstance(parent, str) or not parent.strip()):
@@ -261,6 +267,7 @@ def live_stream(
         )
         kicked_off = False
         exit_status = "success"
+        closing = False
         try:
             yield from bps.declare_stream(*detectors, name=stream_name, collect=True)
             yield from bps.kickoff_all(*detectors, wait=True)
@@ -273,6 +280,10 @@ def live_stream(
                     flush_period_s=flush_period_s,
                     on_flush=on_flush,
                 )
+        except GeneratorExit:
+            # A hard halt closes the generator and cannot accept plan messages.
+            closing = True
+            raise
         except RequestAbort:
             exit_status = "abort"
             raise
@@ -282,27 +293,32 @@ def live_stream(
             exit_status = "fail"
             raise
         finally:
-            try:
-                if kicked_off:
-                    yield from teardown_live_stream(
-                        detectors,
-                        stream_name,
-                        flush_period_s=flush_period_s,
-                        on_complete=on_complete,
-                        on_flush=on_flush,
-                    )
-                else:
-                    yield from bps.unstage_all(*detectors)
-            except RequestAbort:
-                exit_status = "abort"
-                raise
-            except RequestStop:
-                raise
-            except BaseException:
-                exit_status = "fail"
-                raise
-            finally:
-                yield from bps.close_run(exit_status=exit_status)
+            if not closing:
+                try:
+                    if kicked_off:
+                        yield from teardown_live_stream(
+                            detectors,
+                            stream_name,
+                            flush_period_s=flush_period_s,
+                            on_complete=on_complete,
+                            on_flush=on_flush,
+                        )
+                    else:
+                        yield from bps.unstage_all(*detectors)
+                except GeneratorExit:
+                    closing = True
+                    raise
+                except RequestAbort:
+                    exit_status = "abort"
+                    raise
+                except RequestStop:
+                    raise
+                except BaseException:
+                    exit_status = "fail"
+                    raise
+                finally:
+                    if not closing:
+                        yield from bps.close_run(exit_status=exit_status)
         return uid
 
     return (yield from _with_capture_run_key(capture()))

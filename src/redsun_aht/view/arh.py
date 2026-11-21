@@ -51,18 +51,15 @@ class ArhControls(QtW.QWidget):
                 "spectra_shutter", light="illumination", opened=opened
             ))
             light_grid.addWidget(button, 1, column)
-        intensity = QtW.QSpinBox(illumination)
-        self._intensity = intensity
+        self._intensity = QtW.QSpinBox(illumination)
         self._reported_intensity: int | None = None
-        intensity.setRange(0, 100)
-        intensity.setSuffix("%")
+        self._intensity.setRange(0, 100)
+        self._intensity.setSuffix("%")
         set_intensity = QtW.QPushButton("Set intensity", illumination)
         self._set_intensity = set_intensity
         set_intensity.setEnabled(False)
-        set_intensity.clicked.connect(lambda: self.launch(
-            "spectra_intensity", light="illumination", intensity=intensity.value()
-        ))
-        light_grid.addWidget(intensity, 2, 0)
+        set_intensity.clicked.connect(self._apply_spectra_intensity)
+        light_grid.addWidget(self._intensity, 2, 0)
         light_grid.addWidget(set_intensity, 2, 1)
         layout.addWidget(illumination)
         self._illumination_state = QtW.QLabel(self)
@@ -107,16 +104,16 @@ class ArhControls(QtW.QWidget):
         l4.setToolTip("0 blanks the strip")
         color = QtW.QComboBox(self._led_array)
         color.addItems(["Blue", "Green", "Red"])
-        intensity = QtW.QSpinBox(self._led_array)
-        intensity.setRange(0, 255)
-        intensity.setValue(255)
+        led_intensity = QtW.QSpinBox(self._led_array)
+        led_intensity.setRange(0, 255)
+        led_intensity.setValue(255)
         for row, (label, editor, read, action) in enumerate((
             ("Pattern", pattern, pattern.currentIndex, "pattern"),
             ("Individual LED", self._led_pixel, self._led_pixel.value, "pixel"),
             ("L4 position", l4, l4.value, "l4"),
             ("PWM channel", pwm, pwm.value, "pwm"),
             ("Color", color, lambda: color.currentText().lower(), "color"),
-            ("Intensity", intensity, intensity.value, "intensity"),
+            ("Intensity", led_intensity, led_intensity.value, "intensity"),
         )):
             led_grid.addWidget(QtW.QLabel(label, self._led_array), row, 0)
             led_grid.addWidget(editor, row, 1)
@@ -146,6 +143,10 @@ class ArhControls(QtW.QWidget):
         motor_rows = QtW.QFormLayout(motors)
         for label, plan in (("Enable rotary outputs", "emmsh_enable"), ("Stop Due motion", "emmsh_stop"), ("Blank panel", "emmsh_blank")):
             action = QtW.QPushButton(label, motors)
+            if plan == "emmsh_enable":
+                action.setToolTip("Energize the roll, pitch and yaw coils")
+            elif plan == "emmsh_stop":
+                action.setToolTip("Abort active Due motion and release the rotary coils")
             action.clicked.connect(lambda checked=False, plan=plan: self.launch(plan, mcu="mcu"))
             motor_rows.addRow(action)
         zero = QtW.QPushButton("Set current roll, pitch and yaw to 0°", motors)
@@ -195,6 +196,9 @@ class ArhControls(QtW.QWidget):
             self.launch(
                 "arh_dynamic_dpct", camera=camera, mcu="mcu", confirm_exclusive_camera=True,
             )
+
+    def _apply_spectra_intensity(self) -> None:
+        self.launch("spectra_intensity", light="illumination", intensity=self._intensity.value())
 
     def _apply_led(self, action: str, value: object) -> None:
         request = json.dumps({"action": action, "value": value}, separators=(",", ":"))

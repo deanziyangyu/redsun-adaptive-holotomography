@@ -405,6 +405,18 @@ def test_capture_plan_unstages_and_closes_after_startup_failure(
 
 
 @pytest.mark.parametrize(
+    "command", ["declare_stream", "kickoff", "complete", "unstage", "close_run"]
+)
+def test_capture_plan_closes_without_yielding_on_hard_halt(command: str) -> None:
+    plan = live_stream([FakeFlyer()], STREAM)
+    message = next(plan)
+    while message.command != command:
+        message = plan.send(True if message.command == "wait" else None)
+
+    plan.close()
+
+
+@pytest.mark.parametrize(
     ("interrupt", "exit_status"),
     [(RunEngine.stop, "success"), (RunEngine.abort, "abort")],
     ids=["stop", "abort"],

@@ -12,9 +12,27 @@ from fastcs.datatypes import Bool, Int, String
 from redsun.services import configure_logging
 
 from ...device.dynamic_patterns import DynamicPatternLink
+from ...device.unified_mcu import AngularStack, UnifiedMcu
 from ..device.due_stack import validate_due_geometry
 from ..device.ludl._transport import OxiSerialSession
 from ._process import controller_id, identity_arguments, run, serve
+
+
+class _ShotLinePort:
+    """Use the parent Due service's serial session under its controller lock."""
+
+    def __init__(self, session):
+        self.session = session
+
+    async def write(self, data):
+        await self.session.send_unframed(data)
+        return len(data)
+
+    async def flush(self):
+        pass
+
+    async def read_until(self, terminator):
+        return await self.session.read_line()
 
 
 class ZdtStateNotSettled(RuntimeError):
@@ -99,6 +117,9 @@ class EmmshController(Controller):
         self.zdt_bounds_enabled = True
         self.zdt_status_json = "{}"
         self._zdt_jog = None
+        self._shot_task: asyncio.Task | None = None
+        self._shot_status: dict | None = None
+        self._shot_pending: asyncio.Future | None = None
         io = EmmshIO(self)
         super().__init__(ios=[io])
         self.commanded_steps = AttrR(String(), io_ref=EmmshRef(update_period=1.0))
@@ -153,11 +174,70 @@ class EmmshController(Controller):
                 raise RuntimeError("ZDT bounds control is unavailable")
             self.zdt_bounds_enabled = enabled
 
+    async def _start_shot_zdt(self, payload):
+        values = dict(payload)
+        if (values.pop("backend", None) != "shots" or values.pop("software", None) is not True
+                or values.pop("camera_ready", None) is not True):
+            raise ValueError("SHOT ZDT requires an exclusive software camera")
+        intensity = values.pop("shot_panel_intensity", 0)
+        if type(intensity) is not int or not 0 <= intensity <= 255:
+            raise ValueError("SHOT panel intensity must be a byte")
+        validate_due_geometry(values)
+        definition = AngularStack(**values)
+        if self._shot_task is not None and not self._shot_task.done():
+            raise RuntimeError("Due SHOT service is busy")
+        async with self.lock:
+            if self.closed or self._shot_task is not None and not self._shot_task.done():
+                raise RuntimeError("Due SHOT service is busy or closed")
+            if self._shot_status is not None and self._shot_status["state"] in ("abort_unverified", "fault_unverified"):
+                raise RuntimeError("Previous SHOT stop remains unverified")
+            if await self._exchange(b"SHOT?") != "SHOT protocol=1 software=1 auto=1":
+                raise RuntimeError("Due firmware does not support software SHOT")
+            self._shot_status = {"run_id": definition.run_id, "state": "active", "edges": 0}
+            self._shot_task = asyncio.create_task(self._run_shot_zdt(definition, intensity))
+
+    async def _run_shot_zdt(self, definition, intensity):
+        async def ready(_shot, plane, _pattern, _target):
+            self._shot_pending = asyncio.get_running_loop().create_future()
+            self._shot_status.update(state="waiting_capture", edges=plane)
+            try:
+                await self._shot_pending
+            finally:
+                self._shot_pending = None
+
+        async with self.lock:
+            owner = UnifiedMcu(_ShotLinePort(self.session))
+            try:
+                await owner.identify(due=True)
+                await owner.set_auto_pulses(False)
+                await owner.software_shots(
+                    definition, 1, (5,) * definition.count, ready,
+                    camera_exclusive=True, illumination_ready=True, shot_intensity=intensity,
+                )
+                self._shot_status.update(state="complete", edges=definition.count)
+            except asyncio.CancelledError:
+                self._shot_status.update(state="abort_unverified")
+                raise
+            except Exception as error:
+                self._shot_status.update(state="fault_unverified", error=str(error))
+
+    async def _cancel_shot_task(self):
+        if self._shot_task is not None and not self._shot_task.done():
+            self._shot_task.cancel()
+            await asyncio.gather(self._shot_task, return_exceptions=True)
+            if self._shot_status["state"] in ("active", "waiting_capture"):
+                self._shot_status.update(state="abort_unverified")
+
     async def start_zdt_stack(self, request: str) -> None:
         """Start an opt-in X stack after fresh firmware admission readbacks."""
         if not self.zdt_stack:
             raise ValueError("ZDT stack start is disabled")
         payload = json.loads(request)
+        if isinstance(payload, dict) and payload.get("backend") == "shots":
+            if not self.zdt_software_enabled.get():
+                raise RuntimeError("Due software capture mode is unavailable")
+            await self._start_shot_zdt(payload)
+            return
         keys = ("run_id", "first", "step", "count", "lower", "upper")
         required = {*keys, "camera_ready"}
         jog_keys = {"run_id", "camera_ready", "software"}
@@ -222,6 +302,12 @@ class EmmshController(Controller):
                 reply = await self._exchange(commit.encode(), stack_reply=True)
                 if reply != "ZSTACK committed":
                     rejected = reply.startswith("ZSTACK error=")
+                    if reply == "ZSTACK error=rotary_stopped":
+                        raise RuntimeError(
+                            "Installed Due firmware blocks ZDT after a rotary stop (ZSTACK error=rotary_stopped). "
+                            "Use Enable rotary outputs in the Hardware dock after checking clearance, "
+                            "then retry the ZDT command."
+                        )
                     raise RuntimeError(f"Due did not commit the ZDT stack: {reply!r}")
                 if software and not is_jog:
                     reply = await self._exchange(f"SOFTWARE {run_id}".encode(), stack_reply=True)
@@ -276,6 +362,9 @@ class EmmshController(Controller):
     async def query_zdt_stack(self, run_id: int) -> None:
         if not self.zdt_stack or type(run_id) is not int or not 0 <= run_id <= 2147483647:
             raise ValueError("ZDT stack status is disabled or the run ID is invalid")
+        if self._shot_status is not None and self._shot_status["run_id"] == run_id:
+            await self.zdt_status.update(json.dumps(self._shot_status))
+            return
         states = ("idle", "active", "complete", "stopping", "abort_unverified", "fault_unverified", "cancelled")
         async with self.lock:
             if self.closed:
@@ -309,6 +398,15 @@ class EmmshController(Controller):
         match = re.fullmatch(r"([1-9][0-9]{0,9}) ([0-9]|[12][0-9]|3[01])", value)
         if not self.zdt_software_enabled.get() or match is None or int(match[1]) > 2147483647:
             raise ValueError("Expected a software capture run ID and plane index")
+        run_id, plane = int(match[1]), int(match[2])
+        if self._shot_status is not None and self._shot_status["run_id"] == run_id:
+            waiter = self._shot_pending
+            if (waiter is None or waiter.done() or self._shot_status["state"] != "waiting_capture"
+                    or self._shot_status["edges"] != plane):
+                raise RuntimeError("Capture acknowledgement does not match the pending SHOT")
+            self._shot_status.update(state="active", edges=plane+1)
+            waiter.set_result(None)
+            return
         async with self.lock:
             if self.closed:
                 raise RuntimeError("MCU service is closed")
@@ -320,6 +418,9 @@ class EmmshController(Controller):
         """Abort an identified firmware stack without issuing another motion request."""
         if not self.zdt_stack or type(run_id) is not int or not 1 <= run_id <= 2147483647:
             raise ValueError("ZDT stack abort is disabled or the run ID is invalid")
+        if self._shot_status is not None and self._shot_status["run_id"] == run_id:
+            await self._cancel_shot_task()
+            return
         async with self.lock:
             if self.closed:
                 raise RuntimeError("MCU service is closed")
@@ -615,6 +716,8 @@ class EmmshController(Controller):
             await self.rotary_enabled.update(True)
 
     async def safe_action(self, action):
+        if action in ("blank", "stop"):
+            await self._cancel_shot_task()
         async with self.lock:
             if self.closed:
                 raise RuntimeError("MCU service is closed")
@@ -674,6 +777,7 @@ class EmmshController(Controller):
         await self.rotary_enabled.update(False)
 
     async def close(self):
+        await self._cancel_shot_task()
         async with self.lock:
             if self.closed:
                 return

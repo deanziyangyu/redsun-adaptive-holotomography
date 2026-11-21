@@ -15,6 +15,109 @@ The [README](../README.md#run) shows how to check either profile in mock mode
 and layer in host settings. Both profiles build headless device sessions.
 The camera and DPCT GUI sessions have separate entry points.
 
+## Offline hand-eye registration
+
+```text
+ARH hand-eye capture → closed Zarr and encoder sidecar → verified frame pairs
+                                                        ├─ RTASPT GPU ECC → diagnostic registration
+                                                        └─ regional GPU ECC → XYZ fit, holdouts and closure report
+```
+
+In an offline environment with RTASPT and its compatible CUDA extra available,
+run `python -m redsun_aht.plans.hand_eye_registration STORE --backend rtaspt-gpu --output REPORT.json`.
+This processes complete captures using translation ECC with a GPU availability
+check. The default `prepare` backend exports the image pairs without importing
+RTASPT. The registration report carries separately named reference-to-moving
+and moving-to-reference pixel transforms and reports rejected pairs without
+a transform. These image observations are inputs to calibration analysis.
+
+For a full focus capture with reserved XY diagonals, run
+`python -m redsun_aht.plans.hand_eye_verify STORE --grid 2 2 --output VERIFY.json`.
+The offline verifier fits a local 2×3 image response per region using only
+fit-labeled displacements. It reports normalized rank and conditioning,
+rejected measurements, held-out prediction residuals and anchor closure.
+`--retry-with-fit-seed` separately retries rejected validation pairs with the
+training prediction as the initial translation. The retry retains the original
+failure and cannot change the training fit.
+It does not infer metric depth from focus travel or authorize motion.
+
+The shared GPU ECC adapter also supports Euclidean warps for offline rotary
+analysis. It checks the forward and reverse cycle at crop corners and reports
+the inverse rigid warp. Callers should rectify anisotropic image coordinates
+before using a Euclidean warp to fit a physical pivot.
+
+## Paired fluorescence and transmission mosaics
+
+`arh_xy_multichannel` is available on the ARH Acquisition page when the Due
+is included. Select the LX4000 stage, DCAM, Due, Spectra and FW1000. Enter
+columns, rows and tile pitch to center a serpentine grid on the current
+encoded XYZ position. Use the current DCAM exposure and reserve the camera
+for software snaps. The plan checks XY travel with backlash allowance.
+
+```text
+ARH Acquisition → LX4000 XY grid at fixed focus
+                → each tile: 470 cyan + 518BP32, then center LED + open wheel
+                → paired Zarr arrays + xy_multichannel.json
+```
+
+The JSON stores channel and tile indices, measured XYZ on either side of
+each image, frame indices and the final encoder return. Raw pixels stay in
+one Zarr array per channel. The plan closes the Spectra shutter and blanks
+the panel between tile moves, returning to the starting XY after the grid.
+Image read failures are recorded with the tile and channel and mark the run
+incomplete. Motion and encoder faults stop the stage. Stitching uses the
+saved encoder coordinates and images offline.
+
+## Sample extent search
+
+`arh_sample_extent_search` records a directional scout from the current
+encoded position. Select a signed stage axis and the start and reach distances
+along it. Enter the tile pitch and number of positions across each strip.
+Start at zero for a fresh survey or start at a known overlapping strip to
+extend an existing mosaic. Choose a pitch that gives overlap for the current
+objective and DCAM ROI. The final strip lands at the requested reach, after
+checking the full route and backlash against the reported XY limits.
+
+Supply `slar_scout_path` to reuse a position-calibrated SLAR segmentation
+from a prior DPC scout of the same mounted sample. The plan checks focus,
+camera ROI and rotary targets. It skips a tile only when its entire padded
+footprint lies in observed scout coverage and clears the protected sample
+mask. It keeps the first and last positions in every strip and any tile
+that extends into unobserved space. The receipt records every decision
+and the scout checksum. Leave the path empty for a full survey.
+
+The headless boundary-scout prototype can use `plans.manhattan.manhattan_scan`
+to request grid points one at a time from newly captured classifications.
+It supports single-blank, two-blank and adjacent-strip cross-check stops.
+The acquisition caller supplies the checked motion envelope, image classifier
+and encoder-verified return. The planner itself performs no instrument I/O.
+
+At each position the plan records the same two optical channels as
+`arh_xy_multichannel`. The run sidecar identifies the search direction, the
+planned and measured positions, the travel limits and the encoder return.
+The extent plan uses the OpenCV dependency from the `camera-webcam` extra.
+It thresholds a reduced fluorescence image relative to its 20th percentile,
+applies morphological opening and closing, and labels connected components.
+Each fluorescence tile records retained component areas and bounds, plus its
+largest connected-component area fraction. Strips summarize that fraction
+across tiles. Set the fluorescence margin in camera counts and the minimum
+component area in full-resolution pixels. The defaults are 18 counts and
+1600 pixels. Compare acquisitions made with the same exposure and excitation.
+
+Edge review uses the registered paired mosaic to follow components across tile
+boundaries. A compact fluorescent object can belong to the substrate. The
+plan completes the requested route and leaves edge confirmation to transmission.
+
+For specimens with interior openings, annular sections or separated lobes,
+review the full cross-track strip and one overlapping strip farther out.
+Use transmission to identify specimen material on both sides of weak
+fluorescence. A region can be treated as exterior only where it connects
+to known outside substrate in the overlapping images. A gap that reaches
+an image border still needs a look-ahead because the opposite rim may be
+outside the field. Report each confirmed edge for the cross-track span
+actually imaged. Use a CAD outline as a geometry reference, and register it
+to the optical field before using it to assign physical coordinates.
+
 ## LED pattern preview
 
 The ARH and HoloSPIM desktops include a Matplotlib LED Pattern Preview dock.
@@ -58,6 +161,58 @@ through `UnifiedMcu.identify()`, `upload_dynamic_pattern` and
 above uses the ARH Due service and its native masks.
 
 ## Acquisition and storage
+
+### ARH software ZDT stacks
+
+`due_software_z_stack` defaults to the stage-bound Due SHOT handshake.
+The camera takes one software snap after each settled plane readiness and
+acknowledges it before the controller advances. The default SHOT panel
+intensity is zero for external illumination such as Spectra. Set a nonzero
+panel intensity to use the center LED. Select the legacy backend to use
+the prior ZDT software stack protocol. A fault or cancelled SHOT requires
+reconciliation before starting another SHOT run.
+
+### ARH completed-capture reconstruction
+
+The ARH acquisition page offers `arh_reconstruct_capture` when its profile sets
+`presenters.arh_ctrl.slar_python` to an independently installed SLAR Python
+interpreter. The action takes a completed SLAR capture manifest, fresh output
+directory and fresh worker log path. It defaults to two CPU steps. Optional
+`backend`, `device`, `max_voxels` and `timeout_s` fields bound the selected job.
+
+```yaml
+presenters:
+  arh_ctrl:
+    slar_python: /path/to/slar/environment/python
+```
+
+SLAR must expose `slar.io.acquisition_cli` with completed-manifest execution.
+The optional `slar_environment` mapping on the same presenter supplies child-only
+environment settings, such as CUDA toolkit and DLL paths for CuPy LF replay.
+The application invokes the installed CLI in isolated Python mode using the
+configured interpreter. Source paths and dependency versions remain owned by
+that environment. The bridge module uses the Python standard library.
+
+```text
+ARH acquisition page → registered completed-capture action → isolated SLAR CLI
+                                                           ↓
+RunEngine reconstruction event ← verified receipt and artifact hashes
+```
+
+The successful `reconstruction` event publishes the receipt path, manifest digest,
+route and backend. Start metadata records the requested paths and options.
+Worker errors produce a failed run and retain the log. The timeout cancels the
+worker coroutine, terminates and reaps its process, and retains diagnostic files.
+Existing output or log destinations are rejected. Retry with new destinations.
+The caller selects an existing completed manifest explicitly. Acquisition
+completion and reconstruction execution are distinct operator actions.
+
+The hardware-free integration test uses the application's plan gathering and
+`launch` entry point with empty device collections, then checks both synthetic
+CPU routes, receipt hashes, output dtypes and RunEngine documents. Set
+`SLAR_TEST_PYTHON` to the separate installed interpreter when running
+`tests/test_arh_slar.py` with the headless runner. Test artifacts are retained
+with `-KeepArtifacts`.
 
 ```text
 FastCS service → ophyd-async device → Bluesky plan → RunEngine documents

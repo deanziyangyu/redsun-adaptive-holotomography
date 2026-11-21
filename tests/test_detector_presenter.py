@@ -553,13 +553,16 @@ def test_stop_and_restart_leave_no_stale_subscriptions() -> None:
         presenter.shutdown()
 
 
-def test_stop_preview_before_recording_releases_detector() -> None:
+@pytest.mark.parametrize("interrupt", ["stop", "halt"])
+def test_interrupt_preview_before_recording_releases_detector(interrupt: str) -> None:
     flyer = FakeFlyer("cam")
     presenter = DetectorPresenter("det", detectors={"cam": flyer})
     engine = RunEngine({})
     try:
         future = _start(engine, presenter, [flyer], 3, False)
-        _stop(engine, future)
+        getattr(engine, interrupt)().result(timeout=10)
+        with pytest.raises(RunEngineInterrupted):
+            future.result(timeout=10)
         assert flyer.unstage_calls == 1
         assert not flyer.staged
         assert flyer.kickoff_calls == 0

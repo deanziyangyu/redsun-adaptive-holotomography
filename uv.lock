@@ -4259,6 +4259,7 @@ name = "redsun-adaptive-holotomography"
 version = "0.1.0.dev0"
 source = { editable = "." }
 dependencies = [
+    { name = "annotated-types" },
     { name = "bluesky" },
     { name = "event-model" },
     { name = "fastcs", extra = ["epicspva"] },
@@ -4317,6 +4318,7 @@ dev = [
 
 [package.metadata]
 requires-dist = [
+    { name = "annotated-types", specifier = ">=0.7,<1" },
     { name = "bluesky", specifier = ">=1.15.1,<2" },
     { name = "event-model", specifier = ">=1.24,<2" },
     { name = "fastcs", extras = ["epicspva"], specifier = ">=0.14.4" },

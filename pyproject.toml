@@ -26,6 +26,7 @@ classifiers = [
 # The acquisition application is PVA-only. Channel Access is deliberately absent:
 # no aioca, no caproto, no `*-ioc` services.
 dependencies = [
+  "annotated-types>=0.7,<1",
   "bluesky>=1.15.1,<2",
   "event-model>=1.24,<2",
   "fastcs[epicspva]>=0.14.4",

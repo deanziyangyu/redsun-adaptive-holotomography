@@ -11,11 +11,16 @@ from .mmcore_camera import MMCameraController
 class OpenCVCameraCore:
     """Supply the MM camera controller's capture and fixed-layout settings."""
 
-    def __init__(self, cv, index: int, backend: int, fps: float):
+    def __init__(
+        self, cv, index: int, backend: int, fps: float, *,
+        disable_autofocus: bool = False, focus: int | None = None,
+    ):
         self.cv = cv
         self.index = index
         self.backend = backend
         self.fps = fps
+        self.disable_autofocus = disable_autofocus
+        self.focus = focus
         self.capture = None
         self.roi = (0, 0, 1920, 1080)
 
@@ -29,6 +34,10 @@ class OpenCVCameraCore:
             capture.set(self.cv.CAP_PROP_FRAME_WIDTH, 1920)
             capture.set(self.cv.CAP_PROP_FRAME_HEIGHT, 1080)
             capture.set(self.cv.CAP_PROP_FPS, self.fps)
+            if self.disable_autofocus and not capture.set(self.cv.CAP_PROP_AUTOFOCUS, 0):
+                raise RuntimeError(f"OpenCV camera {self.index} rejected autofocus disable")
+            if self.focus is not None and not capture.set(self.cv.CAP_PROP_FOCUS, self.focus):
+                raise RuntimeError(f"OpenCV camera {self.index} rejected focus {self.focus}")
             for _ in range(7):
                 capture.grab()
             return capture
@@ -126,14 +135,22 @@ def main(argv=None):
     parser.add_argument("--camera-index", type=int, default=0)
     parser.add_argument("--backend", choices=("any", "dshow", "msmf"), default="dshow")
     parser.add_argument("--fps", type=float, default=10)
+    parser.add_argument("--disable-autofocus", action="store_true",
+                        help="Switch to manual focus each time the camera opens")
+    parser.add_argument("--focus", type=int, help="Manual focus in camera driver units")
     options = parser.parse_args(argv)
     if options.camera_index < 0 or not 1 <= options.fps <= 30:
         parser.error("Use a nonnegative camera index and 1–30 fps")
+    if options.focus is not None and (options.focus < 0 or not options.disable_autofocus):
+        parser.error("--focus requires a nonnegative value and --disable-autofocus")
     import cv2
 
     configure_logging()
     backend = {"any": cv2.CAP_ANY, "dshow": cv2.CAP_DSHOW, "msmf": cv2.CAP_MSMF}[options.backend]
-    core = OpenCVCameraCore(cv2, options.camera_index, backend, options.fps)
+    core = OpenCVCameraCore(
+        cv2, options.camera_index, backend, options.fps,
+        disable_autofocus=options.disable_autofocus, focus=options.focus,
+    )
     controller = MMCameraController(core, "OpenCV", options.name, defer_initial_frame=True)
     return run(serve(controller, controller_id(options)))
 

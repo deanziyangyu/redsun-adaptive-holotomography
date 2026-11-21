@@ -1,5 +1,6 @@
 """Rehearse the Due service's rotary commands without opening a serial port."""
 
+import asyncio
 import json
 import unittest
 from types import SimpleNamespace
@@ -22,6 +23,44 @@ class RotarySerial:
 
 
 class TestRotaryService(unittest.IsolatedAsyncioTestCase):
+    async def test_stage_bound_shot_backend_waits_for_each_camera_ack(self):
+        serial = SimpleNamespace(
+            exchange=AsyncMock(return_value=b"SHOT protocol=1 software=1 auto=1\n"),
+            send_unframed=AsyncMock(),
+            read_line=AsyncMock(side_effect=[
+                b"ARH-DUE ZDT-X protocol=1\n", b"Camera trigger disabled.\n",
+                b"SHOT hold=0\n", b"SHOT binding=1\n", b"SHOT configured\n",
+                b"ZA pending\n", b"ZA config_verified=1\n",
+                b"ZA pending\n", b"ZA state_verified=1 position_tenths_deg=0\n",
+                b"SHOT armed_host_asserted\n", b"SHOT READY 7 0 0 5\n",
+                b"SHOT READY 7 1 7 5\n", b"SHOT complete\n",
+            ]),
+        )
+        service = EmmshController(serial, "fixture", zdt_stack=True, zdt_software=True)
+        await service.zdt_software_enabled.update(True)
+        await service.start_zdt_stack(json.dumps(dict(
+            run_id=7, first=0, step=7, count=2, lower=-10, upper=10,
+            camera_ready=True, software=True, backend="shots",
+        )))
+        for plane in (0, 1):
+            async with asyncio.timeout(1):
+                while (service._shot_status["state"], service._shot_status["edges"]) != ("waiting_capture", plane):
+                    await asyncio.sleep(0.001)
+            await service.query_zdt_stack(7)
+            status = DueStackStatus.parse(service.zdt_status.get(), 7, 2)
+            self.assertEqual((status.state, status.edges), ("waiting_capture", plane))
+            if plane == 0:
+                with self.assertRaisesRegex(RuntimeError, "does not match"):
+                    await service.acknowledge_zdt_capture("7 1")
+            await service.acknowledge_zdt_capture(f"7 {plane}")
+        await service._shot_task
+        await service.query_zdt_stack(7)
+        self.assertEqual(DueStackStatus.parse(service.zdt_status.get(), 7, 2).state, "complete")
+        writes = [call.args[0] for call in serial.send_unframed.await_args_list]
+        self.assertIn(b"SHOT 7 0 5 0\n", writes)
+        self.assertIn(b"SHOT 7 1 5 0\n", writes)
+        self.assertIn(b"SHOTFIN 7 1\n", writes)
+
     async def test_startup_respects_firmware_stop_state(self):
         serial = SimpleNamespace(exchange=AsyncMock(side_effect=[
             b"ROTARY stopped\n", b"8\n", b"9\n", b"10\n",
@@ -339,6 +378,22 @@ class TestDueXStackStartup(unittest.IsolatedAsyncioTestCase):
         with self.assertRaisesRegex(RuntimeError, "ZSTACK error=rotary_stopped"):
             await service.start_zdt_stack(request)
         self.assertEqual(serial.requests, [b"COMMIT 7 0 1 2 0 2 1\n"])
+
+    async def test_gui_zdt_jog_rejection_explains_rearm_without_enabling_outputs(self):
+        serial = SimpleNamespace(
+            exchange=AsyncMock(side_effect=[b"ZA pending\n", b"ZSTACK error=rotary_stopped\n"]),
+            read_line=AsyncMock(return_value=b"ZA state_verified=1 position_tenths_deg=720\n"),
+        )
+        service = EmmshController(serial, "fixture", zdt_stack=True, zdt_software=True)
+        await service.zdt_software_enabled.update(True)
+        request = json.dumps(dict(run_id=7, jog_target=899, camera_ready=True, software=True))
+
+        with self.assertRaisesRegex(RuntimeError, "Enable rotary outputs"):
+            await service.start_zdt_stack(request)
+
+        self.assertEqual([call.args[0] for call in serial.exchange.await_args_list], [
+            b"zastate?\n", b"JOG 7 899 0 1 -2880 3600 1\n",
+        ])
 
     async def test_verified_state_allows_arm_then_start(self) -> None:
         serial = SimpleNamespace(
