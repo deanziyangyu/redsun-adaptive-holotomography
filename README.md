@@ -10,11 +10,14 @@ Instrument profiles select the devices and services for each setup.
 
 | Selector | Packaged profile | Device stack |
 |---|---|---|
-| `holospim` | [holospim.yaml](src/redsun_aht/profiles/holospim.yaml) | MMCore camera and survey stage, plus ESP32-S3 MCU for X28 fast Z, LED and rotation |
+| `holospim` | [holospim.yaml](src/redsun_aht/profiles/holospim.yaml) | ESP300 survey XYZ, FLIR via Spinnaker, PVCAM via MMCore, AAAOTF laser shutter, and ESP32-S3 MCU for X28 fast Z, LED and rotation |
 | `arh` | [arh_system.yaml](src/redsun_aht/profiles/arh_system.yaml) | ASI LX4000 XYZ, FLIR via Spinnaker, Lumencor Spectra via MMCore, and Arduino Due MCU |
 
 Both profiles use the same AHT installation. Keep host-specific settings in
 an overlay on each instrument machine.
+
+The HoloSPIM laser attaches to a separately supervised service. See the
+[AAAOTF service instructions](docs/aaaotf.md) for startup and profile commands.
 
 ## Status
 
@@ -51,12 +54,15 @@ On Windows, use the [PowerShell launcher](scripts/README.md).
 ```powershell
 pwsh -NoProfile -File scripts/run_session.ps1 -Check
 pwsh -NoProfile -File scripts/run_session.ps1 --list
-pwsh -NoProfile -File scripts/run_session.ps1 session profile arh --check
-pwsh -NoProfile -File scripts/run_session.ps1 session profile holospim --check
+pwsh -NoProfile -File scripts/run_session.ps1 session profile arh --check-profile
+pwsh -NoProfile -File scripts/run_session.ps1 session profile holospim --check-profile
 ```
 
 The profile checks build mock devices and shut down without launching services.
 Pass `--overlay <path>` to layer host settings over the packaged profile.
+Repeat a complete service entry in an overlay when changing its arguments.
+For HoloSPIM, `--check-host` validates the resulting hardware settings without
+starting the session. PowerShell's `-Check` checks the launcher environment.
 `--check` forces mock mode even if an overlay sets `mock: false`. The direct CLI
 uses a separator before profile arguments, for example
 `aht session profile -- arh --check`.
@@ -67,6 +73,9 @@ wheel for its FLIR service. The `profile` command builds a headless device
 session. The `camera` and `dpct` commands are separate GUI entry points.
 
 ## DPCT plan
+
+For recorded TIFFs, see [offline DPCT reconstruction](docs/index.md#offline-dpct-reconstruction)
+and [offline linear IDT reconstruction](docs/index.md#offline-linear-idt-reconstruction).
 
 `redsun_aht.plans.dpct_software.software_dpct_plan` is the session's DPCT action.
 It selects `11`, `12`, `13`, `14` in order, reads a fresh frame from each free-running
