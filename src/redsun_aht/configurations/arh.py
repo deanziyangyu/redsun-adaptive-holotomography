@@ -24,6 +24,8 @@ from redsun_aht.operator_input.xinput import XInputPoller
 from redsun_aht.operator_input.live_jog import JOG_STEPS, ROTARY_JOG_STEPS, LiveJog
 from redsun_aht.presenter.acquisition import AcquisitionPresenter
 from redsun_aht.presenter.arh import ArhPresenter
+from redsun_aht.plans.dpc_stream import DPC_LAYER, QOBM_LAYER
+from redsun_aht.plans.roll_pitch_workflow import WORKFLOW_LAYER
 from redsun_aht.presenter.led_patterns import LedPatternPresenter
 from redsun_aht.presenter.detector import DetectorPresenter, LIVE_STREAM
 from redsun_aht.protocols import LiveFlyer
@@ -157,10 +159,20 @@ class ArhSession(QtSession):
         yield from wire_acquisition(self.acq_ctrl, self.acq_widget)
         yield from wire_led_patterns(self.led_pattern_ctrl, self.led_pattern_widget)
         yield self.hardware_widget.sig_led_map_uploaded, self.led_pattern_ctrl.show_uploaded
+        self.arh_ctrl.phase_mode_changed = self.acq_widget.phase_mode_changed.emit
+        yield self.acq_widget.sig_phase_mode_requested, self.arh_ctrl.request_phase_mode
         if isinstance(self.img_widget, ImageView):
             for detector in self.det_ctrl.detectors:
                 source = DetectorPreviewSource(self.preview, detector)
                 self.img_widget.attach_preview(detector, source)
+            if {"arh_stream_dpc", "arh_run_roll_pitch_calibration"} & self.arh_ctrl.plan_map().keys():
+                source = DetectorPreviewSource(self.preview, DPC_LAYER)
+                self.img_widget.attach_preview(DPC_LAYER, source, standalone=True)
+            if "arh_stream_dpc" in self.arh_ctrl.plan_map():
+                source = DetectorPreviewSource(self.preview, QOBM_LAYER)
+                self.img_widget.attach_preview(QOBM_LAYER, source, standalone=True)
+            source = DetectorPreviewSource(self.preview, WORKFLOW_LAYER)
+            self.img_widget.attach_preview(WORKFLOW_LAYER, source, standalone=True)
             if "due_z_stack" in self.arh_ctrl.plan_map() and "dcam" not in self.det_ctrl.detectors:
                 source = DetectorPreviewSource(self.preview, "dcam")
                 self.img_widget.attach_preview("dcam", source, standalone=True)
@@ -264,7 +276,8 @@ class ArhSession(QtSession):
                              if isinstance(device, LiveFlyer)]
             self._plan_cameras = frozenset(detectors or ())
             self._set_positioner_locks(self._positioner_locks)
-        elif plan in {"lx4000_z_stack", "arh_dpct", "arh_dynamic_dpct", "due_z_stack", "due_software_z_stack", "zdt_relative_stack", "arh_hand_eye_3d", "due_zdt_jog"}:
+        elif plan in {"lx4000_z_stack", "arh_dpct", "arh_dynamic_dpct", "due_z_stack", "due_software_z_stack",
+                       "zdt_relative_stack", "arh_hand_eye_3d", "due_zdt_jog", "arh_run_roll_pitch_calibration"}:
             self._positioner_plan = plan
             self._plan_stages = frozenset(
                 device.name for device in self.devices.values() if isinstance(device, (AsiSerialStage, UnifiedEmmsh))
@@ -272,7 +285,7 @@ class ArhSession(QtSession):
             camera = values.get("camera")
             self._plan_cameras = frozenset({camera}) if isinstance(camera, str) else frozenset()
             light = values.get("light")
-            if plan == "zdt_relative_stack":
+            if plan in {"zdt_relative_stack", "arh_run_roll_pitch_calibration"}:
                 self._plan_cameras |= frozenset(values.get("additional_cameras") or ())
                 if isinstance(light, str):
                     self._plan_stages |= {light}

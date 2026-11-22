@@ -11,6 +11,8 @@ from redsun_aht.device.unified_mcu import AngularStack
 
 DUE_STACK_CLEANUP_CALL_TIMEOUT_S = 2
 DUE_STACK_CLEANUP_BUDGET_S = 3 * DUE_STACK_CLEANUP_CALL_TIMEOUT_S
+TENTHS_PER_REV = 3600
+LEGACY_ZDT_LEAD_UM_PER_REV = 1000
 
 
 def validate_due_geometry(definition: dict[str, int]) -> None:

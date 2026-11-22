@@ -15,7 +15,7 @@ from ophyd_async.core import (
 from ophyd_async.fastcs.core import fastcs_connector
 
 from ...device.dynamic_patterns import DynamicPattern
-from .due_stack import wait_due_stack
+from .due_stack import LEGACY_ZDT_LEAD_UM_PER_REV, TENTHS_PER_REV, wait_due_stack
 from .mmcore._stage import MMAxis
 
 _DEGREES_PER_DUE_COUNT = 360.0 / 2048
@@ -65,6 +65,7 @@ class UnifiedEmmsh(StandardReadable):
     zdt_captured: SignalW[str]
     zdt_software_enabled: SignalR[bool]
     zdt_stack_enabled: SignalR[bool]
+    zdt_controller_lead_um_per_rev: SignalR[int]
     zdt_abort: SignalW[int]
     zdt_status_request: SignalW[int]
     zdt_status: SignalR[str]
@@ -73,6 +74,8 @@ class UnifiedEmmsh(StandardReadable):
     rotary_zero: SignalW[bool]
     rotary_range: SignalW[str]
     rotary_jog_request: SignalW[str]
+    rotary_witness_request: SignalW[str]
+    rotary_witness: SignalR[str]
     blank: SignalW[bool]
 
     def __init__(self, prefix: str, *, name: str = "") -> None:
@@ -211,6 +214,7 @@ class UnifiedEmmsh(StandardReadable):
 
         callback_on_mock_put(self.zdt_bounds, set_zdt_bounds)
         set_mock_value(self.software_dpct_enabled, True)
+        set_mock_value(self.zdt_controller_lead_um_per_rev, 2540)
         set_mock_value(self.led_pixels, 61)
         set_mock_value(self.led_map_supported, True)
 
@@ -259,20 +263,28 @@ class UnifiedEmmsh(StandardReadable):
     async def _set_zdt(self, target):
         return await self.move_zdt(target)
 
+    async def read_zdt_um_per_tenth(self) -> float:
+        lead = await self.zdt_controller_lead_um_per_rev.get_value()
+        return (lead or LEGACY_ZDT_LEAD_UM_PER_REV) / TENTHS_PER_REV
+
     async def move_zdt(self, target: float, *, window: tuple[int, int] | None = None) -> float:
-        if not math.isfinite(target) or abs(target) > 10000:
-            raise ValueError("ZDT target exceeds the protocol range of ±10000 µm")
+        if not math.isfinite(target):
+            raise ValueError("ZDT target must be finite")
+        um_per_tenth = await self.read_zdt_um_per_tenth()
+        if abs(target) > 10 * TENTHS_PER_REV * um_per_tenth:
+            raise ValueError("ZDT target exceeds the protocol range of ±10 turns")
+        angle = round(target / um_per_tenth)
         if getattr(self, "_mock_zdt", False):
             if window is not None:
-                if not window[0] <= round(target * 3.6) <= window[1]:
+                if not window[0] <= angle <= window[1]:
                     raise ValueError("ZDT target exceeds the requested jog window")
 
-            elif self._mock_zdt_bounds and abs(target) > 1000:
+            elif self._mock_zdt_bounds and abs(angle) > TENTHS_PER_REV:
                 raise ValueError("ZDT target exceeds the configured travel envelope")
-            self._zdt_position_um = round(target * 3.6) / 3.6
+            self._zdt_position_um = angle * um_per_tenth
             return self._zdt_position_um
         run_id = 1 + randbelow(2147483647)
-        request = dict(run_id=run_id, jog_target=round(target * 3.6), camera_ready=True, software=True)
+        request = dict(run_id=run_id, jog_target=angle, camera_ready=True, software=True)
         if window is not None:
             request["jog_window"] = list(window)
         await self.zdt_start.set(json.dumps(request), timeout=10)

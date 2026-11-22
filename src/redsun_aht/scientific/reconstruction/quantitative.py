@@ -1,4 +1,4 @@
-"""CPU reference DPCT and qOBT tile adapters for offline characterization.
+"""Quantitative reconstruction for DPC and qOBM planes and DPCT and qOBT volumes.
 
 Moved here from ``redsun_aht.processing.quantitative`` in WP03; the old module
 is now an explicit forwarding shim.
@@ -10,6 +10,7 @@ import importlib
 import os
 import tempfile
 import time
+from contextlib import nullcontext
 from dataclasses import dataclass, field
 from pathlib import Path
 from types import MappingProxyType
@@ -119,6 +120,95 @@ class QuantitativeTileConfig:
             raise ValueError("qOBT constraint is unsupported")
 
 
+@dataclass(frozen=True, slots=True)
+class DpcPlaneConfig:
+    """Optical and regularization inputs for four-shot phase in radians."""
+
+    wavelength_um: float
+    numerical_aperture: float
+    pixel_size_um: float
+    source_azimuth_deg: tuple[float, ...]
+    background_division: Literal["background_over_sample", "sample_over_background"]
+    method: Literal["tikhonov", "tv"] = "tikhonov"
+    reg_u: float = 1e-6
+    reg_p: float = 1e-6
+    tau_u: float = 1e-5
+    tau_p: float = 1e-5
+    rho: float = 1e-5
+    tv_order: int = 1
+    tv_iter: int = 20
+
+    def __post_init__(self) -> None:
+        positive = (
+            self.wavelength_um,
+            self.numerical_aperture,
+            self.pixel_size_um,
+            self.reg_u,
+            self.reg_p,
+            self.rho,
+        )
+        if not all(np.isfinite(value) and value > 0 for value in positive):
+            raise ValueError("DPC optical and regularization values must be positive")
+        if (
+            len(self.source_azimuth_deg) != 4
+            or not np.isfinite(self.source_azimuth_deg).all()
+        ):
+            raise ValueError("DPC requires four finite source azimuths")
+        if self.background_division not in {
+            "background_over_sample",
+            "sample_over_background",
+        }:
+            raise ValueError("Unsupported DPC background division")
+        if self.method not in {"tikhonov", "tv"}:
+            raise ValueError("DPC method must be tikhonov or tv")
+        if self.method == "tv" and (
+            type(self.tv_order) is not int
+            or self.tv_order not in {1, 2, 3}
+            or type(self.tv_iter) is not int
+            or self.tv_iter < 1
+            or not all(
+                np.isfinite(value) and value >= 0 for value in (self.tau_u, self.tau_p)
+            )
+        ):
+            raise ValueError("Invalid DPC TV regularization")
+
+
+@dataclass(frozen=True, slots=True)
+class QobmPlaneConfig:
+    """Four oblique sources and Tikhonov regularization for qOBM phase."""
+
+    wavelength_um: float
+    numerical_aperture: float
+    pixel_size_um: float
+    source_azimuth_deg: tuple[float, ...] = (0, 90, 180, 270)
+    source_elevation_deg: float = 45
+    source_sigma: float = 0.5
+    alpha: float = 1e-3
+    background_division: Literal["background_over_sample", "sample_over_background"] = (
+        "sample_over_background"
+    )
+
+    def __post_init__(self) -> None:
+        """Validate optics and require two distinct opposed source pairs."""
+        positive = (
+            self.wavelength_um,
+            self.numerical_aperture,
+            self.pixel_size_um,
+            self.source_sigma,
+            self.alpha,
+        )
+        if not all(np.isfinite(value) and value > 0 for value in positive):
+            raise ValueError("qOBM optics, source width and alpha must be positive")
+        if not np.isfinite(self.source_elevation_deg):
+            raise ValueError("qOBM source elevation must be finite")
+        if self.background_division not in {
+            "background_over_sample",
+            "sample_over_background",
+        }:
+            raise ValueError("Unsupported qOBM background division")
+        _qobm_pair_indices(self.source_azimuth_deg)
+
+
 class CupyQuantitativeRuntime:
     """Worker-owned CUDA context, stream, allocator, and telemetry."""
 
@@ -197,6 +287,270 @@ class CupyQuantitativeRuntime:
             self.stream.synchronize()
             self.memory_pool.free_all_blocks()
         self.closed = True
+
+
+def _normalize_dpc(xp: Any, images: Any) -> Any:
+    """Normalize each shot with a reflected half-image box and remove DC."""
+    width = max(1, images.shape[1] // 2)
+    mean = images.mean(axis=(1, 2), keepdims=True)
+    local = images - mean
+    for axis in (1, 2):
+        margin = [(0, 0)] * local.ndim
+        margin[axis] = (width // 2, (width - 1) // 2)
+        prefix = xp.cumsum(xp.pad(local, margin, mode="symmetric"), axis=axis)
+        _, leading, ending = xp.split(prefix, (width - 1, width), axis=axis)
+        previous = xp.split(prefix, (local.shape[axis] - 1,), axis=axis)[0]
+        local = xp.concatenate((leading, ending - previous), axis=axis) / width
+    normalized = images / (local + mean)
+    return normalized / normalized.mean(axis=(1, 2), keepdims=True) - 1
+
+
+class DpcPlaneSolver:
+    """Prepare the four-shot weak-object transfer functions once per ROI.
+
+    The weak-object model follows Tian et al. (2015). The source angle and
+    phase sign conventions are checked against the Waller Lab DPC model as
+    used by the legacy PyHoloLab DPC workflow.
+    """
+
+    def __init__(
+        self,
+        config: DpcPlaneConfig,
+        background: npt.NDArray[Any],
+        *,
+        runtime: CupyQuantitativeRuntime | None = None,
+    ) -> None:
+        if (
+            background.ndim != 3
+            or background.shape[0] != 4
+            or min(background.shape[1:]) < 2
+            or not np.isfinite(background).all()
+            or np.any(background <= 0)
+        ):
+            raise ValueError("DPC background must be four positive, finite YX images")
+        self.config = config
+        self.runtime = runtime
+        self.shape = background.shape
+        xp = self.xp = np if runtime is None else runtime.xp
+        device, stream = (
+            (nullcontext(), nullcontext())
+            if runtime is None
+            else (runtime.device, runtime.stream)
+        )
+        with device, stream:
+            self.background = xp.asarray(background, dtype=xp.float32)
+            height, width = background.shape[1:]
+            fx = _frequency_axis(width, config.pixel_size_um, xp=xp)
+            fy = _frequency_axis(height, config.pixel_size_um, xp=xp)
+            pupil = _pupil(
+                fx, fy, config.wavelength_um, config.numerical_aperture, xp=xp
+            )
+            sources = _semicircle_sources(config, fx, fy, pupil, xp=xp)
+            dc = (sources * pupil**2).sum(axis=(-2, -1), keepdims=True)
+            if bool(xp.any(dc <= 0)):
+                raise ValueError(
+                    "The DPC pupil contains no light for a configured source"
+                )
+            cross = (xp.fft.fft2(sources * pupil) * xp.fft.fft2(pupil).conj()).astype(
+                xp.complex64
+            )
+            hu = (2 * xp.fft.ifft2(cross.real) / dc).astype(xp.complex64)
+            hp = (2j * xp.fft.ifft2(1j * cross.imag) / dc).astype(xp.complex64)
+            self.adjoint = xp.stack((hu.conj(), hp.conj()))
+            self.aa = (hu.conj() * hu).sum(axis=0) + config.reg_u
+            self.ap = (hu.conj() * hp).sum(axis=0)
+            self.pp = (hp.conj() * hp).sum(axis=0) + config.reg_p
+            if config.method == "tv":
+                self._prepare_tv(height, width)
+            self.determinant = self.aa * self.pp - self.ap * self.ap.conj()
+
+    def _prepare_tv(self, height: int, width: int) -> None:
+        xp, config = self.xp, self.config
+        stencils = (
+            ((0, 1), (-1, -1)),
+            ((0, 2), (-1, -1), (1, -1)),
+            ((0, 3), (-1, -1), (1, -3), (2, 1)),
+        )
+        dx, dy = xp.zeros((2, height, width), dtype=xp.float32)
+        for offset, coefficient in stencils[config.tv_order - 1]:
+            dx[0, offset % width] += coefficient
+            dy[offset % height, 0] += coefficient
+        self.difference = xp.fft.fft2(xp.stack((dx, dy))).astype(xp.complex64)
+        penalty = config.rho * (self.difference.conj() * self.difference).sum(axis=0)
+        self.aa += penalty
+        self.pp += penalty
+        self.tv_threshold = (
+            xp.asarray((config.tau_u, config.tau_p), dtype=xp.float32)[
+                :, None, None, None
+            ]
+            / config.rho
+        )
+
+    def _solve_tv(self, rhs: Any) -> Any:
+        xp, config = self.xp, self.config
+        dual = xp.zeros((2, 2, *self.shape[1:]), dtype=xp.float32)
+        rhs_u, rhs_p = rhs
+        for _ in range(config.tv_iter - 1):
+            phase = (self.aa * rhs_p - self.ap.conj() * rhs_u) / self.determinant
+            absorption = (self.pp * rhs_u - self.ap * rhs_p) / self.determinant
+            gradient = xp.fft.ifft2(
+                xp.stack((absorption, phase))[:, None] * self.difference
+            ).real
+            shifted = gradient + dual
+            z = xp.sign(shifted) * xp.maximum(xp.abs(shifted) - self.tv_threshold, 0)
+            dual = shifted - z
+            rhs_u, rhs_p = rhs + config.rho * (
+                self.difference.conj() * xp.fft.fft2(z - dual)
+            ).sum(axis=1)
+        return xp.fft.ifft2(
+            (self.aa * rhs_p - self.ap.conj() * rhs_u) / self.determinant
+        ).real
+
+    def solve(self, shots: npt.NDArray[Any]) -> npt.NDArray[np.float32]:
+        """Return one signed YX phase plane in radians, in solver shot order."""
+        if shots.shape != self.shape:
+            raise ValueError("DPC shots must match the prepared background shape")
+        xp, runtime = self.xp, self.runtime
+        device, stream = (
+            (nullcontext(), nullcontext())
+            if runtime is None
+            else (runtime.device, runtime.stream)
+        )
+        with device, stream:
+            sample = xp.asarray(shots, dtype=xp.float32)
+            normalized = _apply_background(
+                sample[None], self.background, self.config, xp=xp
+            )[0]
+            spectrum = xp.fft.fft2(_normalize_dpc(xp, normalized)).astype(xp.complex64)
+            rhs = xp.einsum("csyx,syx->cyx", self.adjoint, spectrum)
+            if self.config.method == "tikhonov":
+                rhs_u, rhs_p = rhs
+                phase = xp.fft.ifft2(
+                    (self.aa * rhs_p - self.ap.conj() * rhs_u) / self.determinant
+                ).real
+            else:
+                phase = self._solve_tv(rhs)
+            if runtime is not None:
+                runtime.observe_memory()
+                phase = _device_get(phase, stream=stream)
+        if not np.isfinite(phase).all():
+            raise ValueError("DPC solver returned nonfinite phase")
+        return np.asarray(phase, dtype="<f4", order="C")
+
+
+def _qobm_pair_indices(
+    angles: tuple[float, ...],
+) -> tuple[tuple[int, int], tuple[int, int]]:
+    if len(angles) != 4 or not np.isfinite(angles).all():
+        raise ValueError("qOBM requires four finite source azimuths")
+    normalized = tuple(angle % 360 for angle in angles)
+    if len(set(normalized)) == 4:
+        for opposite in range(1, 4):
+            rest = tuple(index for index in range(1, 4) if index != opposite)
+            if np.isclose(
+                (normalized[opposite] - normalized[0]) % 360, 180, atol=1e-6, rtol=0
+            ) and np.isclose(
+                (normalized[rest[1]] - normalized[rest[0]]) % 360,
+                180,
+                atol=1e-6,
+                rtol=0,
+            ):
+                return (0, opposite), (rest[0], rest[1])
+    raise ValueError("qOBM azimuths must form two distinct opposed pairs")
+
+
+class QobmPlaneSolver:
+    """Prepare the PyHoloLab dpm.py qOBM transfer model, sharing qOBT optics."""
+
+    def __init__(
+        self,
+        config: QobmPlaneConfig,
+        shape_yx: tuple[int, int],
+        background: npt.NDArray[Any] | None = None,
+        *,
+        runtime: CupyQuantitativeRuntime | None = None,
+    ) -> None:
+        self.config = config
+        self.runtime = runtime
+        height, width = shape_yx
+        self.shape = (4, height, width)
+        if min(shape_yx) < 2:
+            raise ValueError(
+                "qOBM requires a YX image at least two pixels wide and high"
+            )
+        if background is not None and (
+            background.shape != self.shape
+            or not np.isfinite(background).all()
+            or np.any(background <= 0)
+        ):
+            raise ValueError(
+                "qOBM background must be four matching positive finite YX images"
+            )
+        xp = self.xp = np if runtime is None else runtime.xp
+        self.pairs = _qobm_pair_indices(config.source_azimuth_deg)
+        device, stream = (
+            (nullcontext(), nullcontext())
+            if runtime is None
+            else (runtime.device, runtime.stream)
+        )
+        with device, stream:
+            self.background = (
+                None if background is None else xp.asarray(background, dtype=xp.float32)
+            )
+            fx = _frequency_axis(width, config.pixel_size_um, xp=xp).real
+            fy = _frequency_axis(height, config.pixel_size_um, xp=xp).real
+            pupil = _pupil(
+                fx, fy, config.wavelength_um, config.numerical_aperture, xp=xp
+            )
+            pupil_fft_conj = xp.fft.fft2(pupil).conj()
+            sources = [
+                _gaussian_source(config, angle, fx, fy, xp=xp)
+                for angle in config.source_azimuth_deg
+            ]
+            transfer = xp.stack(
+                [
+                    1j
+                    * xp.fft.ifft2(
+                        xp.fft.fft2((sources[first] - sources[second]) * pupil)
+                        * pupil_fft_conj
+                    )
+                    for first, second in self.pairs
+                ]
+            ).astype(xp.complex64)
+            self.inverse = transfer.conj() / (
+                (xp.abs(transfer) ** 2).sum(axis=0) + config.alpha
+            )
+
+    def solve(self, shots: npt.NDArray[Any]) -> npt.NDArray[np.float32]:
+        """Return signed qOBM phase in radians from four shots in solver order."""
+        if shots.shape != self.shape:
+            raise ValueError("qOBM requires four shots at the prepared ROI")
+        xp, runtime = self.xp, self.runtime
+        device, stream = (
+            (nullcontext(), nullcontext())
+            if runtime is None
+            else (runtime.device, runtime.stream)
+        )
+        with device, stream:
+            sample = xp.asarray(shots, dtype=xp.float32)
+            images = _apply_background(
+                sample[None], self.background, self.config, xp=xp
+            )[0]
+            contrasts = xp.stack(
+                [
+                    _opposed_contrast(images[first], images[second])
+                    for first, second in self.pairs
+                ]
+            )
+            phase = xp.fft.ifft2(
+                (xp.fft.fft2(contrasts) * self.inverse).sum(axis=0)
+            ).real
+            if runtime is not None:
+                runtime.observe_memory()
+                phase = _device_get(phase, stream=stream)
+        if not np.isfinite(phase).all():
+            raise ValueError("qOBM solver returned nonfinite phase")
+        return np.asarray(phase, dtype="<f4", order="C")
 
 
 @dataclass(slots=True)
@@ -387,8 +741,8 @@ def _pupil(
     return xp.asarray(squared <= cutoff, dtype=xp.float32)
 
 
-def _dpct_sources(
-    config: QuantitativeTileConfig,
+def _semicircle_sources(
+    config: QuantitativeTileConfig | DpcPlaneConfig,
     x_frequency: npt.NDArray[Any],
     y_frequency: npt.NDArray[Any],
     pupil: npt.NDArray[Any],
@@ -430,7 +784,7 @@ def _prepare_dpct(
     fx = _frequency_axis(nx, config.pixel_size_um, xp=xp)
     fy = _frequency_axis(ny, config.pixel_size_um, xp=xp)
     pupil = _pupil(fx, fy, config.wavelength_um, config.numerical_aperture, xp=xp)
-    sources = _dpct_sources(config, fx, fy, pupil, xp=xp)
+    sources = _semicircle_sources(config, fx, fy, pupil, xp=xp)
     fz = xp.fft.ifftshift(
         (xp.arange(nz, dtype=xp.complex64) - nz // 2) * config.pixel_size_z_um
     )
@@ -599,7 +953,7 @@ def _illumination_pairs(
 
 
 def _gaussian_source(
-    config: QuantitativeTileConfig,
+    config: QuantitativeTileConfig | QobmPlaneConfig,
     angle: float,
     fx: npt.NDArray[Any],
     fy: npt.NDArray[Any],
@@ -619,7 +973,7 @@ def _gaussian_source(
     source[(u_grid**2 + v_grid**2).real > (1.0 / config.wavelength_um) ** 2] = 0
     total = xp.sum(source)
     if bool(total <= 0):
-        raise ValueError("qOBT Gaussian source has zero support")
+        raise ValueError("Oblique Gaussian source has zero support")
     return xp.asarray(source / total, dtype=xp.float32)
 
 
@@ -681,6 +1035,10 @@ def _prepare_qobt(
     return xp.asarray(transfers), pair_indices
 
 
+def _opposed_contrast(first: Any, second: Any) -> Any:
+    return (first - second) / (first + second + 1e-6)
+
+
 def _run_qobt(
     sample_zsyx: npt.NDArray[np.float32],
     config: QuantitativeTileConfig,
@@ -694,9 +1052,7 @@ def _run_qobt(
     for first, second in pair_indices:
         first_image = images[int(first)]
         second_image = images[int(second)]
-        dpc_pairs.append(
-            (first_image - second_image) / (first_image + second_image + 1e-6)
-        )
+        dpc_pairs.append(_opposed_contrast(first_image, second_image))
     dpc = xp.asarray(dpc_pairs, dtype=xp.float32)
     measured = xp.fft.fftn(dpc, axes=(-3, -2, -1))
     numerator = xp.sum(measured * transfer.conj(), axis=0)
@@ -774,7 +1130,7 @@ def _run_qobt(
 def _apply_background(
     sample: npt.NDArray[np.float32],
     background_syx: npt.NDArray[Any] | None,
-    config: QuantitativeTileConfig,
+    config: QuantitativeTileConfig | DpcPlaneConfig | QobmPlaneConfig,
     *,
     xp: Any = np,
 ) -> Any:
@@ -793,6 +1149,10 @@ def _apply_background(
 __all__ = [
     "CupyQuantitativeRuntime",
     "CupyQuantitativeTileSolver",
+    "DpcPlaneConfig",
+    "DpcPlaneSolver",
     "NumpyQuantitativeTileSolver",
+    "QobmPlaneConfig",
+    "QobmPlaneSolver",
     "QuantitativeTileConfig",
 ]

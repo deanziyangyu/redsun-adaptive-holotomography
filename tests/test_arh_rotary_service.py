@@ -23,6 +23,51 @@ class RotarySerial:
 
 
 class TestRotaryService(unittest.IsolatedAsyncioTestCase):
+    async def test_mixed_shot_reads_one_encoder_per_plane_and_accepts_frame_ordinals_above_31(self):
+        await self._check_measured_shot([5, 1, 2, 3, 4], 7)
+
+    async def test_dpc_shot_reads_settled_zdt_once_per_plane(self):
+        await self._check_measured_shot([1, 2, 3, 4], 9)
+
+    async def _check_measured_shot(self, groups, count):
+        per_plane = len(groups)
+        serial = SimpleNamespace(
+            exchange=AsyncMock(side_effect=[b"SHOT protocol=1 software=1 auto=1\n"] + [
+                f"SHOTMEAS first_ready_ms=17 settled_ms=15 actual={plane+1} encoder={430+plane}\n".encode()
+                for plane in range(count)
+            ]),
+            send_unframed=AsyncMock(),
+            read_line=AsyncMock(side_effect=[
+                b"ARH-DUE ZDT-X protocol=1\n", b"Camera trigger disabled.\n",
+                b"SHOT hold=0\n", b"SHOT binding=1\n", b"SHOT configured\n",
+                b"ZA pending\n", b"ZA config_verified=1\n",
+                b"ZA pending\n", b"ZA state_verified=1 position_tenths_deg=0\n",
+                b"SHOT armed_host_asserted\n",
+                *(f"SHOT READY 7 {i} {i//per_plane} {groups[i%per_plane]}\n".encode() for i in range(per_plane*count)),
+                b"SHOT complete\n",
+            ]),
+        )
+        service = EmmshController(serial, "fixture", zdt_stack=True, zdt_software=True)
+        await service.zdt_software_enabled.update(True)
+        await service.start_zdt_stack(json.dumps(dict(run_id=7, first=0, step=1, count=count,
+            lower=-10, upper=10, camera_ready=True, software=True, backend="shots",
+            shot_patterns=groups, shot_panel_intensity=8)))
+        for ordinal in range(per_plane*count):
+            async with asyncio.timeout(1):
+                while (service._shot_status["state"], service._shot_status["edges"]) != ("waiting_capture", ordinal):
+                    await asyncio.sleep(.001)
+            await service.query_zdt_stack(7)
+            row = json.loads(service.zdt_status.get())
+            self.assertEqual((row["plane"], row["pattern"], row["actual_tenths"], row["encoder"]),
+                             (ordinal//per_plane, groups[ordinal%per_plane], ordinal//per_plane+1, 430+ordinal//per_plane))
+            await service.acknowledge_zdt_capture(f"7 {ordinal}")
+        await service._shot_task
+        self.assertEqual(service._shot_status["state"], "complete")
+        self.assertEqual(serial.exchange.await_count, count+1)
+        writes = [call.args[0] for call in serial.send_unframed.await_args_list]
+        self.assertIn(f"SHOT 7 0 {groups[0]} {0 if groups[0] == 5 else 8}\n".encode(), writes)
+        self.assertIn(f"SHOT 7 {per_plane*count-1} 4 8\n".encode(), writes)
+
     async def test_stage_bound_shot_backend_waits_for_each_camera_ack(self):
         serial = SimpleNamespace(
             exchange=AsyncMock(return_value=b"SHOT protocol=1 software=1 auto=1\n"),
@@ -341,6 +386,36 @@ class TestDueXStackStartup(unittest.IsolatedAsyncioTestCase):
         await service.query_zdt_stack(0)
         self.assertEqual(serial.exchange.await_count, 2)
         self.assertAlmostEqual(json.loads(service.zdt_status.get())["position_um"], -84 / 3.6)
+
+    async def test_zdt_discovery_uses_controller_lead_for_micrometre_readback(self):
+        serial = SimpleNamespace(
+            exchange=AsyncMock(side_effect=[
+                b"ARH-DUE ZDT-X protocol=1\n", b"ZSTACK due-x 1\n",
+                b"ZDT controller_lead_um_per_rev=2540\n",
+                b"0\n", b"0\n", b"0\n", b"Panel blanked\n", b"ZA pending\n",
+            ]),
+            read_line=AsyncMock(return_value=b"ZA state_verified=1 position_tenths_deg=-360\n"),
+        )
+        service = EmmshController(serial, "fixture", zdt_stack=True)
+        await service.connect()
+        self.assertEqual(service.zdt_controller_lead_um_per_rev.get(), 2540)
+        await service.query_zdt_stack(0)
+        self.assertAlmostEqual(json.loads(service.zdt_status.get())["position_um"], -254)
+
+    async def test_zdt_legacy_query_preserves_legacy_micrometre_readback(self):
+        serial = SimpleNamespace(
+            exchange=AsyncMock(side_effect=[
+                b"ARH-DUE ZDT-X protocol=1\n", b"ZSTACK due-x 1\n",
+                b"Z ERROR legacy Emm unavailable in X stack build\n",
+                b"0\n", b"0\n", b"0\n", b"Panel blanked\n", b"ZA pending\n",
+            ]),
+            read_line=AsyncMock(return_value=b"ZA state_verified=1 position_tenths_deg=-360\n"),
+        )
+        service = EmmshController(serial, "fixture", zdt_stack=True)
+        await service.connect()
+        self.assertEqual(service.zdt_controller_lead_um_per_rev.get(), 0)
+        await service.query_zdt_stack(0)
+        self.assertAlmostEqual(json.loads(service.zdt_status.get())["position_um"], -100)
 
     async def test_completed_zdt_jog_does_not_repeat_admission_check(self):
         serial = SimpleNamespace(exchange=AsyncMock(return_value=b"ZSTACK state=2 edges=1\n"))

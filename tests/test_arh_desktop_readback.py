@@ -365,6 +365,42 @@ class TestArhDesktopReadback(unittest.IsolatedAsyncioTestCase):
             "spectra_shutter", "An acquisition is already active",
         )
 
+    def test_desktop_wires_phase_mode_requests(self):
+        class AcquisitionControls:
+            sig_phase_mode_requested = Signal(str)
+
+        view = AcquisitionControls()
+        view.phase_mode_changed = Mock()
+        presenter = ArhPresenter("arh_ctrl")
+        session = SimpleNamespace(
+            arh_ctrl=presenter, acq_widget=view, det_ctrl=Mock(), det_widget=Mock(),
+            img_widget=Mock(), acq_ctrl=Mock(), led_pattern_ctrl=Mock(),
+            led_pattern_widget=Mock(), hardware_widget=Mock(),
+        )
+        module = "redsun_aht.configurations.arh"
+        with patch.multiple(
+            module, wire_detector=Mock(return_value=()), wire_preview=Mock(return_value=()),
+            wire_acquisition=Mock(return_value=()), wire_led_patterns=Mock(return_value=()),
+        ):
+            links = ArhSession.wire(session)
+            signal, receiver = next(
+                (source, target) for source, target in links
+                if source is view.sig_phase_mode_requested
+            )
+            links.close()
+
+        wiring = Wiring(
+            {"acq_widget": view, "arh_ctrl": presenter},
+            {id(view): "acq_widget", id(presenter): "arh_ctrl"}, {}, frontend=Mock(),
+        )
+        wiring.link(signal, receiver)
+        self.assertIs(signal, view.sig_phase_mode_requested)
+        self.assertEqual(wiring.connections[0].consumer, "arh_ctrl")
+        self.assertEqual(wiring.connections[0].consumer_port, "request_phase_mode")
+        presenter.phase_mode_switch.enable("dpc")
+        view.sig_phase_mode_requested.emit("qobm")
+        self.assertEqual(presenter.phase_mode_switch.requested, "qobm")
+
     def test_hardware_panel_ignores_second_request_until_first_finishes(self):
         panel = SimpleNamespace(
             _plan=None, _active_plan=None, _status=Mock(), sig_launch=Mock(),

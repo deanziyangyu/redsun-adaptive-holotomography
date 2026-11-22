@@ -51,6 +51,10 @@ Resolve and probe every launcher path, print the command that would run, and
 exit without starting anything. This is a switch because PowerShell binds a
 bare `--check` inconsistently for `-File` invocations; `-Check` is unambiguous.
 
+.PARAMETER CudaToolkit
+Override the CUDA toolkit root for this session and its workers. With the
+CuPy CUDA 12 wheel installed, the default is a compatible CUDA 12 toolkit.
+
 .PARAMETER Arguments
 Everything else is passed through to the application.
 
@@ -79,6 +83,8 @@ param(
 
     [string] $DataRoot,
 
+    [string] $CudaToolkit,
+
     [switch] $Check,
 
     [Parameter(ValueFromRemainingArguments = $true)]
@@ -98,6 +104,46 @@ $repo = Split-Path $PSScriptRoot -Parent
 $python = Join-Path $repo ".venv\Scripts\python.exe"
 if (-not (Test-Path -LiteralPath $python)) {
     throw "no interpreter at $python - create the checkout's environment first"
+}
+
+function Find-Cuda12Toolkit {
+    $registered = Get-ChildItem Env:CUDA_PATH_V12_* |
+        Where-Object { $_.Name -match '^CUDA_PATH_V12_\d+$' } |
+        Sort-Object { [int]($_.Name -split '_')[-1] } -Descending
+    $installed = if ($env:ProgramFiles) {
+        $nvidia = Join-Path $env:ProgramFiles 'NVIDIA GPU Computing Toolkit\CUDA'
+        Get-ChildItem -LiteralPath $nvidia -Directory -Filter 'v12.*' -ErrorAction SilentlyContinue |
+            Where-Object { $_.Name -match '^v12\.\d+(\.\d+)?$' } |
+            Sort-Object { [version]$_.Name.Substring(1) } -Descending
+    }
+    foreach ($candidate in @($env:CUDA_PATH) + @($registered.Value) + @($installed.FullName)) {
+        if ($candidate -and (Test-Path -LiteralPath (Join-Path $candidate 'bin\cudart64_12.dll') -PathType Leaf) -and
+            (Test-Path -LiteralPath (Join-Path $candidate 'bin\cufft64_11.dll') -PathType Leaf)) {
+            return (Resolve-Path -LiteralPath $candidate).ProviderPath
+        }
+    }
+}
+
+$toolkitRoot = $null
+if ($CudaToolkit) {
+    $toolkitRoot = (Resolve-Path -LiteralPath $CudaToolkit).ProviderPath
+    if (-not (Test-Path -LiteralPath (Join-Path $toolkitRoot 'bin\nvcc.exe') -PathType Leaf)) {
+        throw "no CUDA toolkit executable under $toolkitRoot\bin"
+    }
+}
+elseif (Get-ChildItem -LiteralPath (Join-Path $repo '.venv\Lib\site-packages') -Directory `
+                      -Filter 'cupy_cuda12x-*.dist-info' -ErrorAction SilentlyContinue) {
+    $toolkitRoot = Find-Cuda12Toolkit
+}
+if ($toolkitRoot) {
+    $toolkitBin = Join-Path $toolkitRoot 'bin'
+    $env:CUDA_PATH = $toolkitRoot
+    if (($env:PATH -split ';', 2)[0] -ne $toolkitBin) {
+        $env:PATH = "$toolkitBin;$env:PATH"
+    }
+    if ($Check) {
+        Write-Host "CUDA toolkit  $toolkitRoot"
+    }
 }
 
 # Probe with the interpreter, not with PowerShell: the launcher itself runs

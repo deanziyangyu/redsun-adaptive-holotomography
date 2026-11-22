@@ -374,9 +374,9 @@ def _build_parser() -> argparse.ArgumentParser:
             help=f"arguments passed through to the {kind}; separate them with '--'",
         )
     recon = subparsers.add_parser(
-        "reconstruct-tiff", help="reconstruct DPCT or IDT from TIFF"
+        "reconstruct-tiff", help="reconstruct DPCT, IDT or qOBM from TIFF"
     )
-    recon.add_argument("--solver", choices=("dpct", "idt"), default="dpct")
+    recon.add_argument("--solver", choices=("dpct", "idt", "qobm"), default="dpct")
     recon.add_argument("--sample", type=Path, required=True)
     recon.add_argument("--reference", type=Path)
     recon.add_argument("--config", type=Path, required=True)
@@ -466,6 +466,21 @@ def main(argv: Sequence[str] | None = None) -> int:
                         backend=options.backend,
                         gpu_id=options.gpu_id,
                         median_output=options.median_output,
+                    )
+                elif options.solver == "qobm":
+                    from .qobm_tiff import reconstruct as reconstruct_qobm
+
+                    if (
+                        options.method not in (None, "tikhonov")
+                        or options.tile_size or options.roi or options.median_output
+                        or options.output_dtype == "uint16" or options.zero_policy != "error"
+                    ):
+                        raise ValueError(
+                            "qOBM uses Tikhonov and float32 output at the input TIFF ROI"
+                        )
+                    reconstruct_qobm(
+                        options.sample, options.reference, options.config, options.output,
+                        backend=options.backend, gpu_id=options.gpu_id,
                     )
                 else:
                     from .dpct_tiff import reconstruct as reconstruct_dpct

@@ -13,7 +13,7 @@ from redsun.services import configure_logging
 
 from ...device.dynamic_patterns import DynamicPatternLink
 from ...device.unified_mcu import AngularStack, UnifiedMcu
-from ..device.due_stack import validate_due_geometry
+from ..device.due_stack import LEGACY_ZDT_LEAD_UM_PER_REV, TENTHS_PER_REV, validate_due_geometry
 from ..device.ludl._transport import OxiSerialSession
 from ._process import controller_id, identity_arguments, run, serve
 
@@ -86,6 +86,8 @@ class EmmshIO(AttributeIO[bool | int | str, EmmshRef]):
                 await self.controller.zero_rotary()
         elif attr.io_ref.action == "rotary_jog":
             await self.controller.jog_rotary(value)
+        elif attr.io_ref.action == "rotary_witness":
+            await self.controller.observe_rotary(value)
         elif value:
             await self.controller.safe_action(attr.io_ref.action)
 
@@ -128,6 +130,8 @@ class EmmshController(Controller):
         self.rotary_zero = AttrW(Bool(), io_ref=EmmshRef(action="rotary_zero"))
         self.rotary_range = AttrW(String(), io_ref=EmmshRef(action="rotary_range"))
         self.rotary_jog_request = AttrW(String(), io_ref=EmmshRef(action="rotary_jog"))
+        self.rotary_witness_request = AttrW(String(), io_ref=EmmshRef(action="rotary_witness"))
+        self.rotary_witness = AttrR(String(), initial_value="{}")
         self.blank = AttrW(Bool(), io_ref=EmmshRef(action="blank"))
 
         self.rotary_enabled = AttrR(Bool(), io_ref=EmmshRef(action="enabled", update_period=1.0))
@@ -149,6 +153,9 @@ class EmmshController(Controller):
         self.zdt_captured = AttrW(String(), io_ref=EmmshRef(action="zdt_captured"))
         self.zdt_software_enabled = AttrR(Bool(), description="Verified Due software capture capability")
         self.zdt_stack_enabled = AttrR(Bool(), description="Verified Due X-stack capability")
+        self.zdt_controller_lead_um_per_rev = AttrR(
+            Int(), initial_value=0, description="Nominal ZDT screw lead from Due firmware, 0 for legacy",
+        )
         self.zdt_abort = AttrW(Int(), io_ref=EmmshRef(action="zdt_abort"))
         self.zdt_status_request = AttrW(Int(), io_ref=EmmshRef(action="zdt_status_request"))
         self.zdt_status = AttrR(String(), io_ref=EmmshRef(action="zdt_status", update_period=1.0))
@@ -180,8 +187,11 @@ class EmmshController(Controller):
                 or values.pop("camera_ready", None) is not True):
             raise ValueError("SHOT ZDT requires an exclusive software camera")
         intensity = values.pop("shot_panel_intensity", 0)
+        patterns = values.pop("shot_patterns", None)
         if type(intensity) is not int or not 0 <= intensity <= 255:
             raise ValueError("SHOT panel intensity must be a byte")
+        if patterns is not None and patterns not in ([5], [1, 2, 3, 4], [5, 1, 2, 3, 4]):
+            raise ValueError("Measured SHOT requires fluorescence, DPC groups 1–4, or both")
         validate_due_geometry(values)
         definition = AngularStack(**values)
         if self._shot_task is not None and not self._shot_task.done():
@@ -194,12 +204,24 @@ class EmmshController(Controller):
             if await self._exchange(b"SHOT?") != "SHOT protocol=1 software=1 auto=1":
                 raise RuntimeError("Due firmware does not support software SHOT")
             self._shot_status = {"run_id": definition.run_id, "state": "active", "edges": 0}
-            self._shot_task = asyncio.create_task(self._run_shot_zdt(definition, intensity))
+            self._shot_task = asyncio.create_task(self._run_shot_zdt(definition, intensity, patterns))
 
-    async def _run_shot_zdt(self, definition, intensity):
-        async def ready(_shot, plane, _pattern, _target):
+    async def _run_shot_zdt(self, definition, intensity, patterns=None):
+        per_plane = tuple(patterns or (5,))
+        sampled = None
+
+        async def ready(shot, plane, pattern, target):
+            nonlocal sampled
+            if patterns is not None and shot % len(per_plane) == 0:
+                reply = await self._exchange(b"SHOTMEAS?")
+                found = re.fullmatch(r"SHOTMEAS first_ready_ms=\d+ settled_ms=(\d+) actual=(-?\d+) encoder=(\d+)", reply)
+                if found is None or not definition.lower <= int(found[2]) <= definition.upper:
+                    raise RuntimeError(f"Unverified SHOT plane measurement: {reply!r}")
+                sampled = dict(actual_tenths=int(found[2]), encoder=int(found[3]), settled_ms=int(found[1]))
             self._shot_pending = asyncio.get_running_loop().create_future()
-            self._shot_status.update(state="waiting_capture", edges=plane)
+            self._shot_status.update(state="waiting_capture", edges=shot if patterns is not None else plane)
+            if patterns is not None:
+                self._shot_status.update(plane=plane, pattern=pattern, target_tenths=target, **sampled)
             try:
                 await self._shot_pending
             finally:
@@ -211,10 +233,13 @@ class EmmshController(Controller):
                 await owner.identify(due=True)
                 await owner.set_auto_pulses(False)
                 await owner.software_shots(
-                    definition, 1, (5,) * definition.count, ready,
-                    camera_exclusive=True, illumination_ready=True, shot_intensity=intensity,
+                    definition, len(per_plane), per_plane * definition.count, ready,
+                    camera_exclusive=True, illumination_ready=True,
+                    shot_intensity=intensity if patterns is None else None,
+                    pattern_intensities={5: 0, 1: intensity, 2: intensity, 3: intensity, 4: intensity}
+                    if patterns is not None else None,
                 )
-                self._shot_status.update(state="complete", edges=definition.count)
+                self._shot_status.update(state="complete", edges=definition.count * len(per_plane))
             except asyncio.CancelledError:
                 self._shot_status.update(state="abort_unverified")
                 raise
@@ -270,7 +295,7 @@ class EmmshController(Controller):
                 target = request_value if absolute else origin + request_value
                 if not absolute and request_value == 0:
                     raise ValueError("ZDT relative jog must be nonzero")
-                # Use the travel envelope, including the firmware's 1 mm limit from origin.
+                # The firmware limits this jog to one turn from the origin.
                 low, high = max(-3600, origin - 3600), min(3600, origin + 3600)
                 if wide_jog:
                     low, high = -36000, 36000
@@ -281,7 +306,7 @@ class EmmshController(Controller):
                         or not -36000 <= window[0] < window[1] <= 36000
                         or window[1] - window[0] > 3600
                     ):
-                        raise ValueError("ZDT jog window must be at most 1 mm within the protocol range")
+                        raise ValueError("ZDT jog window must be at most one turn within the protocol range")
                     low, high = window
                     if not low <= origin <= high:
                         raise ValueError("ZDT position is outside the requested jog window")
@@ -363,17 +388,21 @@ class EmmshController(Controller):
         if not self.zdt_stack or type(run_id) is not int or not 0 <= run_id <= 2147483647:
             raise ValueError("ZDT stack status is disabled or the run ID is invalid")
         if self._shot_status is not None and self._shot_status["run_id"] == run_id:
-            await self.zdt_status.update(json.dumps(self._shot_status))
+            self.zdt_status_json = json.dumps(self._shot_status)
+            await self.zdt_status.update(self.zdt_status_json)
             return
         states = ("idle", "active", "complete", "stopping", "abort_unverified", "fault_unverified", "cancelled")
         async with self.lock:
             if self.closed:
                 raise RuntimeError("MCU service is closed")
+            um_per_tenth = (
+                self.zdt_controller_lead_um_per_rev.get() or LEGACY_ZDT_LEAD_UM_PER_REV
+            ) / TENTHS_PER_REV
             if run_id == 0:
                 position = await self._verify_zdt(b"zastate?", "state", wait_for_settle=True)
                 if position is None:
                     raise RuntimeError("Due firmware does not report ZDT position")
-                self.zdt_status_json = json.dumps({"run_id": 0, "state": "idle", "position_um": position / 3.6})
+                self.zdt_status_json = json.dumps({"run_id": 0, "state": "idle", "position_um": position * um_per_tenth})
                 await self.zdt_status.update(self.zdt_status_json)
                 return
             reply = await self._exchange(f"STATUS {run_id}".encode("ascii"), stack_reply=True)
@@ -389,13 +418,13 @@ class EmmshController(Controller):
                 _, target = self._zdt_jog
                 # Firmware completion already checks controller position against
                 # the target. A second admission query can reject residual speed.
-                status["target_um"] = target / 3.6
+                status["target_um"] = target * um_per_tenth
                 self._zdt_jog = None
             self.zdt_status_json = json.dumps(status)
             await self.zdt_status.update(self.zdt_status_json)
 
     async def acknowledge_zdt_capture(self, value: str) -> None:
-        match = re.fullmatch(r"([1-9][0-9]{0,9}) ([0-9]|[12][0-9]|3[01])", value)
+        match = re.fullmatch(r"([1-9][0-9]{0,9}) ([0-9]|[1-9][0-9]{1,2})", value)
         if not self.zdt_software_enabled.get() or match is None or int(match[1]) > 2147483647:
             raise ValueError("Expected a software capture run ID and plane index")
         run_id, plane = int(match[1]), int(match[2])
@@ -407,6 +436,8 @@ class EmmshController(Controller):
             self._shot_status.update(state="active", edges=plane+1)
             waiter.set_result(None)
             return
+        if plane > 31:
+            raise ValueError("Expected a legacy software plane index in 0..31")
         async with self.lock:
             if self.closed:
                 raise RuntimeError("MCU service is closed")
@@ -645,19 +676,51 @@ class EmmshController(Controller):
                 raise RuntimeError("Due rotary outputs are disabled after a stop")
             await self._send_rotary_target(axis, target)
 
+    async def observe_rotary(self, request):
+        """Provide an idle logical-count and take-up witness under the serial lock."""
+        match = re.fullmatch(r"(roll|pitch|yaw)=(-?[0-9]{1,4})", request)
+        if request != "read" and match is None:
+            raise ValueError("Expected read or axis=signed count")
+        async with self.lock:
+            if self.closed or await self._exchange(b"?i") != "ROTARY idle":
+                raise RuntimeError("Due rotary axes are not idle")
+            if match is not None:
+                axis, target = match[1], int(match[2])
+                bounds = self.rotary_limits.get(axis)
+                if self.rotary_stopped or bounds is None or not bounds[0] <= target <= bounds[1]:
+                    raise ValueError("Rotary target is disabled or outside its commissioned limits")
+                await self._send_rotary_target(axis, target)
+                async with asyncio.timeout(8):
+                    while await self._exchange(b"?i") != "ROTARY idle":
+                        await asyncio.sleep(.05)
+            state = json.loads(await self._snapshot())
+            state["takeup"] = {}
+            for index, axis in enumerate(("roll", "pitch", "yaw")):
+                reply = await self._exchange(f"BC? {index}".encode())
+                found = re.fullmatch(r"BC axis=([012]) steps=(\d+) reference=(-?1) flank=(-?1)", reply)
+                if found is None or int(found[1]) != index:
+                    raise RuntimeError(f"Unverified rotary flank: {reply!r}")
+                state["takeup"][axis] = dict(zip(("steps", "reference", "flank"), map(int, found.groups()[1:]), strict=True))
+            await self.rotary_witness.update(json.dumps(state))
+
     async def _exchange(self, command, *, stack_reply=False, verification_reply=False):
         reply = await self.session.exchange(command + b"\n", terminator=b"\n")
         return await self._read_reply(
             reply, stack_reply=stack_reply, verification_reply=verification_reply,
+            lead_reply=command == b"?z",
         )
 
-    async def _read_reply(self, reply, *, stack_reply=False, verification_reply=False, dynamic_reply=False):
+    async def _read_reply(self, reply, *, stack_reply=False, verification_reply=False,
+                          dynamic_reply=False, lead_reply=False):
         # The downstream Z controller can emit notices before or after the
         # MCU's local reply. Read past them without resending the command.
         for _ in range(8):
             if not reply.endswith(b"\n"):
                 raise RuntimeError("Incomplete MCU response")
             line = reply.decode("ascii").strip()
+            if lead_reply and line in ("Z ERROR legacy Emm unavailable in X stack build",
+                                       "Z ERROR use zastate? in X stack build"):
+                return line
             if line == "ZSTACK busy" and not stack_reply:
                 raise RuntimeError("Due manual command refused while a ZDT stack is reserved")
             unsolicited = line.startswith(("Z ", "ZSTACK EDGE ", "ZSTACK complete ", "ZSTACK stop_unverified "))
@@ -732,6 +795,15 @@ class EmmshController(Controller):
             if reply != "ZSTACK due-x 1":
                 raise RuntimeError("Installed Due firmware lacks the commissioned X-stack interface")
             self._reported_firmware_identity = identity
+            lead_reply = await self._exchange(b"?z")
+            if lead_reply in ("Z ERROR legacy Emm unavailable in X stack build",
+                              "Z ERROR use zastate? in X stack build"):
+                await self.zdt_controller_lead_um_per_rev.update(0)
+            else:
+                match = re.fullmatch(r"ZDT controller_lead_um_per_rev=([1-9][0-9]{0,5})", lead_reply)
+                if match is None:
+                    raise RuntimeError(f"Unexpected Due ZDT controller lead: {lead_reply!r}")
+                await self.zdt_controller_lead_um_per_rev.update(int(match[1]))
         if self.zdt_software:
             if not self.zdt_stack:
                 raise ValueError("Due software capture requires ZDT-X stacks")

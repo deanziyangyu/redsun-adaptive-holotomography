@@ -24,7 +24,7 @@ class LedPatternView(QtWidgets.QWidget):
         self.setObjectName(name)
         self.setWindowTitle("LED Pattern Preview")
         self.setMinimumWidth(360)
-        self._figure = Figure(figsize=(4.8, 4.2), layout="constrained")
+        self._figure = Figure(figsize=(4.8, 4.2), layout="none")
         self._canvas = FigureCanvasQTAgg(self._figure)
         self._selector = QtWidgets.QComboBox(self)
         self._selector.currentIndexChanged.connect(self._select)

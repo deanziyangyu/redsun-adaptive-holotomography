@@ -24,13 +24,21 @@ class ArhControls(QtW.QWidget):
         super().__init__(parent)
         self.name = name
         self.setObjectName(name)
-        layout = QtW.QVBoxLayout(self)
-        self._stage_limits = QtW.QLabel(self)
+        scroll = QtW.QScrollArea(self)
+        scroll.setWidgetResizable(True)
+        scroll.setFrameShape(QtW.QFrame.Shape.NoFrame)
+        dock_layout = QtW.QVBoxLayout(self)
+        dock_layout.setContentsMargins(0, 0, 0, 0)
+        dock_layout.addWidget(scroll)
+        controls = QtW.QWidget()
+        layout = QtW.QVBoxLayout(controls)
+        scroll.setWidget(controls)
+        self._stage_limits = QtW.QLabel(controls)
         self._stage_limits.setWordWrap(True)
         layout.addWidget(self._stage_limits)
         self._stage_limits.hide()
 
-        illumination = QtW.QGroupBox("Spectra illumination", self)
+        illumination = QtW.QGroupBox("Spectra illumination", controls)
         self._illumination = illumination
         light_grid = QtW.QGridLayout(illumination)
         channel = QtW.QComboBox(illumination)
@@ -62,13 +70,13 @@ class ArhControls(QtW.QWidget):
         light_grid.addWidget(self._intensity, 2, 0)
         light_grid.addWidget(set_intensity, 2, 1)
         layout.addWidget(illumination)
-        self._illumination_state = QtW.QLabel(self)
+        self._illumination_state = QtW.QLabel(controls)
         self._reported_channel: str | None = None
         self._reported_shutter_open: bool | None = None
         layout.addWidget(self._illumination_state)
         self._illumination_state.hide()
 
-        wheel = QtW.QGroupBox("FW1000 filter wheel", self)
+        wheel = QtW.QGroupBox("FW1000 filter wheel", controls)
         self._wheel = wheel
         wheel_grid = QtW.QGridLayout(wheel)
         slots = QtW.QComboBox(wheel)
@@ -89,7 +97,7 @@ class ArhControls(QtW.QWidget):
         wheel_grid.addWidget(self._wheel_slot, 1, 1)
         layout.addWidget(wheel)
 
-        self._led_array = QtW.QGroupBox("LED Array", self)
+        self._led_array = QtW.QGroupBox("LED Array", controls)
         led_grid = QtW.QGridLayout(self._led_array)
         self._led_pixels = 0
         self._led_pixel = QtW.QSpinBox(self._led_array)
@@ -138,7 +146,7 @@ class ArhControls(QtW.QWidget):
         self.set_led_array_capability(0, False)
         layout.addWidget(self._led_array)
 
-        motors = QtW.QGroupBox("Due outputs", self)
+        motors = QtW.QGroupBox("Due outputs", controls)
         self._motors = motors
         motor_rows = QtW.QFormLayout(motors)
         for label, plan in (("Enable rotary outputs", "emmsh_enable"), ("Stop Due motion", "emmsh_stop"), ("Blank panel", "emmsh_blank")):
@@ -158,7 +166,7 @@ class ArhControls(QtW.QWidget):
         self._translation_bounds.clicked.connect(lambda checked: self.request_translation_bounds(checked))
         motor_rows.addRow(self._translation_bounds)
         layout.addWidget(motors)
-        self._status = QtW.QLabel(self)
+        self._status = QtW.QLabel(controls)
         self._status.setWordWrap(True)
         layout.addWidget(self._status)
         self._pending_led_map: tuple[int, ...] | None = None

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import hashlib
 import json
 import math
@@ -12,12 +13,15 @@ from secrets import randbelow
 from typing import Annotated, Any, Literal, get_args
 from uuid import uuid4
 
+import numpy as np
 from annotated_types import Interval
 from bluesky import plan_stubs as bps
 from bluesky import preprocessors as bpp
 from bluesky.protocols import DataKey, Reading
 from bluesky.utils import MsgGenerator
 from numpy.typing import NDArray
+from redsun import slot
+from redsun.engine.actions import continuous
 from redsun.registry import PlanEntry
 
 # Redsun resolves these annotations to populate the GUI device fields.
@@ -29,6 +33,11 @@ from redsun_aht.device.mmcore.camera import MMCamera
 from redsun_aht.device.software_stepped_plan import _Plane
 from redsun_aht.device.unimmcore_triggered_camera import UniMMCoreTriggeredCamera
 from redsun_aht.plans.dpct import _bounded_call
+from redsun_aht.plans.dpc_stream import PhaseModeSwitch, dpc_background_plan, dpc_stream_plan
+from redsun_aht.plans.roll_pitch_calibration import (
+    fit_roll_pitch_capture, preview_roll_pitch_calibration, run_roll_pitch_calibration,
+)
+from redsun_aht.plans.roll_pitch_workflow import WORKFLOW_LAYER, workflow, workflow_image
 from redsun_aht.plans.hand_eye import (
     HAND_EYE_AXES,
     calibration_waypoints,
@@ -36,6 +45,15 @@ from redsun_aht.plans.hand_eye import (
     signed_offsets,
 )
 from redsun_aht.plans.survey_stack import z_targets
+from redsun_aht.plans.tiled_reorientation import (
+    tiled_reorientation_capture_plan,
+    tiled_reorientation_preview_plan,
+)
+from redsun_aht.plans.single_field_reorientation import (
+    single_field_reorientation_capture_plan,
+    single_field_reorientation_preview_plan,
+)
+from redsun_aht.plans.virtual_reorientation import virtual_reorientation_plan
 from redsun_aht.plans.xy_multichannel import (
     acquire_xy_multichannel,
     extent_search_offsets,
@@ -47,6 +65,8 @@ from redsun_aht.robotic.device.workcell_webcam import WorkcellWebcam
 from redsun_aht.robotic.device.due_stack import (
     DUE_STACK_CLEANUP_BUDGET_S,
     DueStackStatus,
+    LEGACY_ZDT_LEAD_UM_PER_REV,
+    TENTHS_PER_REV,
     capture_due_stack,
     validate_due_geometry,
     wait_due_capture_plane,
@@ -54,6 +74,7 @@ from redsun_aht.robotic.device.due_stack import (
 )
 from redsun_aht.storage.writer import FrameStamp, RunFrameStore, local_store_path
 from redsun_aht.robotic.slar import reconstruct_capture
+from redsun_aht.robotic.tiled_replay import replay_tiled
 
 Channel = Literal["off", "brightfield", "514_teal", "640_red", "470_cyan", "561_green",
                   "445_blue", "395_violet"]
@@ -87,6 +108,8 @@ class ArhPresenter:
         self._include_workcell = include_workcell
         self._slar_python = slar_python
         self._slar_environment = slar_environment
+        self.phase_mode_switch = PhaseModeSwitch()
+        self.phase_mode_changed: Callable[[str | None], None] | None = None
         self.preview_frame: Callable[[Mapping[str, Reading[Any]]], None] | None = None
 
     def _publish_preview(self, key: str, pixels: NDArray[Any]) -> None:
@@ -95,10 +118,21 @@ class ArhPresenter:
                 key: {"value": pixels, "timestamp": time.time()},
             })
 
+    @slot(thread="main")
+    def request_phase_mode(self, model: str) -> None:
+        """Request an illumination and solver switch at the next shot-cycle boundary."""
+        self.phase_mode_switch.request(model)
+
     def plan_map(self) -> Mapping[str, PlanEntry]:
         plans: dict[str, PlanEntry] = {
             "lx4000_z_stack": {"plan": self.z_stack},
             "arh_hand_eye_3d": {"plan": self.hand_eye_3d},
+            "arh_preview_roll_pitch_calibration": {"plan": preview_roll_pitch_calibration},
+            "arh_fit_roll_pitch_calibration": {"plan": self.fit_roll_pitch_calibration},
+            "arh_roll_pitch_workflow": {"plan": self.roll_pitch_workflow},
+            "arh_virtual_reorientation": {"plan": virtual_reorientation_plan},
+            "arh_preview_single_field_reorientation": {"plan": single_field_reorientation_preview_plan},
+            "arh_preview_tiled_reorientation": {"plan": tiled_reorientation_preview_plan},
             "spectra_channel": {"plan": self.channel},
             "spectra_intensity": {"plan": self.spectra_intensity},
             "spectra_shutter": {"plan": self.shutter},
@@ -107,6 +141,7 @@ class ArhPresenter:
 
         if self._slar_python:
             plans["arh_reconstruct_capture"] = {"plan": self.reconstruct_capture}
+            plans["arh_reconstruct_tiled_reorientation"] = {"plan": self.reconstruct_tiled_reorientation}
         if self._include_workcell:
             plans["workcell_snap"] = {"plan": self.workcell_snap}
             plans["workcell_record"] = {"plan": self.workcell_record}
@@ -130,15 +165,139 @@ class ArhPresenter:
             plans["due_z_stack_abort"] = {"plan": self.due_z_stack_abort}
             plans["due_z_stack_status"] = {"plan": self.due_z_stack_status}
         if self._include_due_software_stack:
+            plans["arh_run_roll_pitch_calibration"] = {"plan": self.run_roll_pitch_calibration}
+            plans["arh_acquire_single_field_reorientation"] = {"plan": self.acquire_single_field_reorientation}
+            plans["arh_acquire_tiled_reorientation"] = {"plan": self.acquire_tiled_reorientation}
             plans["due_software_z_stack"] = {"plan": self.due_software_z_stack}
             plans["zdt_relative_stack"] = {"plan": self.zdt_relative_stack}
             plans["due_zdt_jog"] = {"plan": self.zdt_jog}
         if self._include_due_dpct:
             plans["arh_dpct"] = {"plan": self.dpct}
             plans["arh_dynamic_dpct"] = {"plan": self.dynamic_dpct}
+            plans["arh_snap_dpc_background"] = {"plan": self.snap_dpc_background}
+            plans["arh_stream_dpc"] = {"plan": self.stream_dpc}
         if self._due_capture_factory is not None and self._due_store_uri is not None:
             plans["due_z_stack"] = {"plan": self.due_z_stack}
         return plans
+
+    def run_roll_pitch_calibration(
+        self, stage: AsiSerialStage, camera: MMCamera, mcu: UnifiedEmmsh, light: LumencorSpectra,
+        wheel: AsiFilterWheel, preview_path: str, simulator_review_path: str, output_dir: str,
+        background_path: str, dpc_config_path: str,
+        confirm_exclusive_camera: bool = False,
+        backend: Literal["cupy", "cpu"] = "cupy", gpu_id: Annotated[int, Interval(ge=0)] = 0,
+    ) -> MsgGenerator[str]:
+        """Run the reviewed fixed-F extent survey or corner displacement probes."""
+        return (yield from run_roll_pitch_calibration(stage, camera, mcu, light, wheel, preview_path,
+            simulator_review_path, output_dir, background_path, dpc_config_path,
+            confirm_exclusive_camera, self._publish_preview, backend=backend, gpu_id=gpu_id))
+
+    def fit_roll_pitch_calibration(self, capture_path: str, output_path: str) -> MsgGenerator[str]:
+        """Recompute the response and mixed-axis holdout from an existing capture."""
+        yield from bps.null()
+        return fit_roll_pitch_capture(Path(capture_path), Path(output_path).resolve())
+
+    def roll_pitch_workflow(self, workspace_path: str) -> MsgGenerator[str]:
+        """Show validated dependencies for a roll/pitch calibration workspace."""
+        yield from bps.null()
+        nodes = workflow(workspace_path, self.plan_map())
+        path = Path(workspace_path).resolve() / "workflow.json"
+        path.write_text(json.dumps(dict(stages=nodes), indent=2)+"\n", encoding="utf-8")
+        self._publish_preview(f"{WORKFLOW_LAYER}-buffer", workflow_image(nodes))
+        return str(path)
+
+    def acquire_tiled_reorientation(
+        self, stage: AsiSerialStage, camera: MMCamera, mcu: UnifiedEmmsh,
+        light: LumencorSpectra, wheel: AsiFilterWheel, preview_path: str,
+        simulator_review_path: str, output_dir: str, confirm_exclusive_camera: bool = False,
+        webcam: Sequence[MMCamera] = (), workcell_recorder: Sequence[WorkcellWebcam] = (),
+    ) -> MsgGenerator[str]:
+        """Acquire fluorescence and DPC over one simulator-reviewed specimen grid."""
+        return (yield from tiled_reorientation_capture_plan(
+            stage, camera, mcu, light, wheel, preview_path, simulator_review_path,
+            output_dir, confirm_exclusive_camera,
+            workcell_photo=self._reorientation_workcell_photo(camera, webcam, workcell_recorder),
+        ))
+
+    def acquire_single_field_reorientation(
+        self, stage: AsiSerialStage, camera: MMCamera, mcu: UnifiedEmmsh,
+        light: LumencorSpectra, wheel: AsiFilterWheel, preview_path: str,
+        simulator_review_path: str, output_dir: str, confirm_exclusive_camera: bool = False,
+        webcam: Sequence[MMCamera] = (), workcell_recorder: Sequence[WorkcellWebcam] = (),
+    ) -> MsgGenerator[str]:
+        """Acquire only the selected specimen field at each reviewed pose."""
+        return (yield from single_field_reorientation_capture_plan(
+            stage, camera, mcu, light, wheel, preview_path, simulator_review_path,
+            output_dir, confirm_exclusive_camera,
+            workcell_photo=self._reorientation_workcell_photo(camera, webcam, workcell_recorder),
+        ))
+
+    def _reorientation_workcell_photo(self, camera: MMCamera, webcam: Sequence[MMCamera],
+                                      workcell_recorder: Sequence[WorkcellWebcam]):
+        monitors = (*webcam, *workcell_recorder)
+        if len(monitors) > 1 or (monitors and monitors[0] is camera):
+            raise ValueError("Select at most one separate workcell camera for monitoring")
+        if not monitors:
+            return None
+        device = monitors[0]
+
+        async def workcell_photo(path: Path) -> None:
+            import cv2
+
+            if isinstance(device, WorkcellWebcam):
+                filename = await self._read_workcell_image(device)
+                data = await asyncio.to_thread(Path(filename).read_bytes)
+                image = cv2.imdecode(np.frombuffer(data, dtype=np.uint8), cv2.IMREAD_COLOR)
+                if image is None:
+                    raise RuntimeError("The workcell service did not produce a readable PNG")
+                pixels = cv2.cvtColor(image, cv2.COLOR_BGR2RGB)
+            else:
+                if await device.acquire.get_value(cached=False) or await device.capture.get_value(cached=False):
+                    raise RuntimeError("The workcell monitor must be idle before a pose snapshot")
+                previous = await device.frame_count.get_value(cached=False)
+                await device.snap_request.set(True, timeout=10)
+                if await device.frame_count.get_value(cached=False) != previous + 1:
+                    raise RuntimeError("The workcell monitor did not produce a fresh frame")
+                pixels = np.asarray(await device.buffer.get_value(cached=False))
+                image = cv2.cvtColor(pixels, cv2.COLOR_RGB2BGR) if pixels.ndim == 3 else pixels
+                ok, encoded = cv2.imencode(".png", image)
+                if not ok:
+                    raise RuntimeError("Could not encode the workcell pose image")
+                data = encoded.tobytes()
+            await asyncio.to_thread(path.write_bytes, data)
+            self._publish_preview(f"{device.name}-buffer", pixels)
+
+        return workcell_photo
+
+    def reconstruct_tiled_reorientation(
+        self, capture_path: str, background_path: str, background_receipt_path: str,
+        dpc_config_path: str, output_dir: str,
+        max_voxels: int = 128_000_000, timeout_s: float = 3600, slar_checkout: str = "",
+        backend: Literal["cupy", "cpu"] = "cupy", gpu_id: Annotated[int, Interval(ge=0)] = 0,
+    ) -> MsgGenerator[str]:
+        """Reconstruct DPC and fuse both channels using SLAR fluorescence registration."""
+        if not self._slar_python:
+            raise RuntimeError("Configure slar_python on the ARH presenter")
+        if type(max_voxels) is not int or max_voxels <= 0 or not math.isfinite(timeout_s) or timeout_s <= 0:
+            raise ValueError("A positive voxel budget and timeout are required")
+        python = self._slar_python
+
+        result = None
+
+        def run():
+            nonlocal result
+            result = yield from _bounded_call(lambda: replay_tiled(
+                python, capture_path, background_path,
+                background_receipt_path, dpc_config_path, output_dir,
+                max_voxels=max_voxels, environment=self._slar_environment, slar_checkout=slar_checkout,
+                backend=backend, gpu_id=gpu_id,
+            ), timeout_s=timeout_s, what="tiled fluorescence and DPC reconstruction")
+
+        yield from bpp.run_wrapper(run(), md={
+            "plan_name": "arh_reconstruct_tiled_reorientation", "capture_path": capture_path,
+        })
+        assert result is not None
+        return result
 
     def reconstruct_capture(
         self, manifest_path: str, output_dir: str, log_path: str,
@@ -184,21 +343,23 @@ class ArhPresenter:
             "reconstruction_steps": steps, "reconstruction_backend": backend,
         }))
 
-    def _workcell_image(self, webcam: WorkcellWebcam) -> MsgGenerator[str]:
-        async def snap() -> str:
-            previous = json.loads(await webcam.status.get_value(cached=False))
-            await webcam.snap.set(True, timeout=10)
-            status = json.loads(await webcam.status.get_value(cached=False))
-            if status["state"] == "error":
-                raise RuntimeError(status["error"])
-            path = status.get("path")
-            if (status["state"] != "complete" or status.get("frames") != 1
-                    or not isinstance(path, str) or path == previous.get("path")
-                    or Path(path).suffix != ".png"):
-                raise RuntimeError("Workcell did not report a new completed still image")
-            return path
+    @staticmethod
+    async def _read_workcell_image(webcam: WorkcellWebcam) -> str:
+        previous = json.loads(await webcam.status.get_value(cached=False))
+        await webcam.snap.set(True, timeout=10)
+        status = json.loads(await webcam.status.get_value(cached=False))
+        if status["state"] == "error":
+            raise RuntimeError(status["error"])
+        path = status.get("path")
+        if (status["state"] != "complete" or status.get("frames") != 1
+                or not isinstance(path, str) or path == previous.get("path")
+                or Path(path).suffix != ".png"):
+            raise RuntimeError("Workcell did not report a new completed still image")
+        return path
 
-        return (yield from _bounded_call(snap, timeout_s=12, what="capture workcell still"))
+    def _workcell_image(self, webcam: WorkcellWebcam) -> MsgGenerator[str]:
+        return (yield from _bounded_call(lambda: self._read_workcell_image(webcam), timeout_s=12,
+                                        what="capture workcell still"))
 
     def workcell_snap(self, webcam: WorkcellWebcam) -> MsgGenerator[None]:
         """Save a workcell PNG and publish its path in the run metadata."""
@@ -466,15 +627,20 @@ class ArhPresenter:
         origin = yield from _bounded_call(
             mcu.read_zdt_position, timeout_s=6, what="read ZDT stack origin",
         )
+        um_per_tenth = yield from _bounded_call(
+            mcu.read_zdt_um_per_tenth, timeout_s=5, what="read ZDT controller scale",
+        )
         first = origin - step_um * frames / 2 if centered else origin
-        targets = tuple(round((first + i * step_um) * 3.6) / 3.6 for i in range(frames))
+        target_angles = tuple(round((first + i * step_um) / um_per_tenth) for i in range(frames))
         endpoint = first + step_um * frames
         low, high = sorted((first, endpoint))
-        window = (math.ceil(low * 3.6 - 1e-8), math.floor(high * 3.6 + 1e-8))
-        if not -10000 <= low <= high <= 10000:
+        window = (math.ceil(low / um_per_tenth - 1e-8), math.floor(high / um_per_tenth + 1e-8))
+        limit = 10 * TENTHS_PER_REV * um_per_tenth
+        if not -limit <= low <= high <= limit or window[0] >= window[1]:
             raise ValueError("ZDT targets exceed the scan window or controller range")
         if centered:
-            targets = tuple(min(max(round(target * 3.6), window[0]), window[1]) / 3.6 for target in targets)
+            target_angles = tuple(min(max(target, window[0]), window[1]) for target in target_angles)
+        targets = tuple(angle * um_per_tenth for angle in target_angles)
         if len(set(targets)) != frames:
             raise ValueError("ZDT step is too small for distinct controller targets")
         capture_id = uuid4().hex
@@ -524,6 +690,7 @@ class ArhPresenter:
         yield from bpp.run_wrapper(bpp.finalize_wrapper(capture(), cleanup()), md={
             "mode": "zdt_relative_stack", "store_uri": uris[camera.name], "store_uris": uris, "origin_um": origin,
             "step_um": step_um, "targets_um": targets, "channel": channel,
+            "zdt_um_per_tenth_deg": um_per_tenth, "targets_tenths_deg": target_angles,
         })
 
     def due_software_z_stack(
@@ -536,8 +703,8 @@ class ArhPresenter:
     ) -> MsgGenerator[None]:
         """Save one software snap per settled Due ZDT plane.
 
-        Enter absolute targets and bounds in tenths of a degree. The ARH
-        drive advances nominally 1 mm per 3600 tenths of a degree.
+        Enter absolute targets and bounds in tenths of a degree. The Due
+        controller lead supplies the nominal micrometre coordinates.
         """
         if confirm_exclusive_camera is not True:
             raise ValueError("Confirm that the camera is reserved for software snaps")
@@ -550,6 +717,8 @@ class ArhPresenter:
         validate_due_geometry(definition)
         if not (yield from bps.rd(mcu.zdt_software_enabled)):
             raise RuntimeError("Due firmware software capture is disabled")
+        controller_lead = yield from bps.rd(mcu.zdt_controller_lead_um_per_rev)
+        lead_um_per_rev = controller_lead or LEGACY_ZDT_LEAD_UM_PER_REV
         yield from self._require_idle_camera(camera)
         capture_id = uuid4().hex
         uri = camera.dpct_store_uri(f"due-software-z-{capture_id}")
@@ -605,9 +774,10 @@ class ArhPresenter:
         yield from bpp.run_wrapper(capture(), md={
             "mode": "due_software_z_stack", "definition": definition, "zdt_backend": backend,
             "store_uri": uri, "capture_id": capture_id, "detector": camera.name,
-            "zdt_lead_mm_per_rev": 1.0,
+            "zdt_lead_mm_per_rev": lead_um_per_rev / 1000,
+            "zdt_lead_source": "controller" if controller_lead else "legacy_assumption",
             "nominal_z_targets_um": tuple(
-                (first_tenths_deg + index * step_tenths_deg) * 1000 / 3600
+                (first_tenths_deg + index * step_tenths_deg) * lead_um_per_rev / TENTHS_PER_REV
                 for index in range(count)
             ),
         })
@@ -686,10 +856,13 @@ class ArhPresenter:
         yield from bps.abs_set(mcu.rotary_jog_request, f"{axis}={target}", wait=True, timeout=12)
 
     def zdt_jog(self, mcu: UnifiedEmmsh, delta_um: float) -> MsgGenerator[None]:
-        """Jog the ZDT in micrometres using its nominal 1 mm/rev lead."""
+        """Jog the ZDT using the controller's nominal micrometre scale."""
         if not math.isfinite(delta_um) or not 0 < abs(delta_um) <= 100:
             raise ValueError("Enter a nonzero ZDT jog up to 100 µm")
-        delta = round(delta_um * 3.6)
+        um_per_tenth = yield from _bounded_call(
+            mcu.read_zdt_um_per_tenth, timeout_s=5, what="read ZDT controller scale",
+        )
+        delta = round(delta_um / um_per_tenth)
         if delta == 0:
             raise ValueError("ZDT jog is below one controller increment")
         run_id = 1 + randbelow(2147483647)
@@ -805,6 +978,45 @@ class ArhPresenter:
             "pattern_labels": labels,
             "map_sha256": tuple(hashlib.sha256(pixels).hexdigest() for maps in phases for pixels in maps),
         })
+
+    def snap_dpc_background(
+        self, camera: MMCamera, mcu: UnifiedEmmsh, light: LumencorSpectra, wheel: AsiFilterWheel,
+        output_path: str, cycles: Annotated[int, Interval(ge=1, le=64)] = 20,
+        panel_color: Literal["red", "green", "blue"] = "green",
+        panel_intensity: Annotated[int, Interval(ge=1, le=255)] = 8,
+        confirm_exclusive_camera: bool = False,
+        model: Literal["dpc", "qobm"] = "dpc",
+    ) -> MsgGenerator[str]:
+        """Snap repeated blank-field patterns and save a DPC or qOBM median TIFF."""
+        return (yield from dpc_background_plan(
+            camera, mcu, light, wheel, output_path, cycles, panel_color, panel_intensity,
+            confirm_exclusive_camera, require_idle=self._require_idle_camera, snap=self._snap, model=model,
+        ))
+
+    @continuous
+    def stream_dpc(
+        self, camera: MMCamera, mcu: UnifiedEmmsh, light: LumencorSpectra, wheel: AsiFilterWheel,
+        background_path: str, dpc_config_path: str,
+        background_format: Literal["median", "cycles"] = "median",
+        method: Literal["tikhonov", "tv"] = "tikhonov",
+        frames: Annotated[int, Interval(ge=0)] = 0,
+        panel_color: Literal["red", "green", "blue"] = "green",
+        panel_intensity: Annotated[int, Interval(ge=1, le=255)] = 8,
+        confirm_exclusive_camera: bool = False,
+        model: Literal["dpc", "qobm"] = "dpc",
+        backend: Literal["cupy", "cpu"] = "cupy", gpu_id: Annotated[int, Interval(ge=0)] = 0,
+        alternate_background_path: str = "", alternate_config_path: str = "",
+        alternate_panel_intensity: Annotated[int, Interval(ge=0, le=255)] = 0,
+    ) -> MsgGenerator[int]:
+        """Stream DPC or qOBM phase using a TIFF reference and four fresh shots."""
+        return (yield from dpc_stream_plan(
+            camera, mcu, light, wheel, background_path, background_format, dpc_config_path, method, frames, panel_color, panel_intensity, confirm_exclusive_camera,
+            require_idle=self._require_idle_camera, snap=self._snap, publish=self._publish_preview,
+            backend=backend, gpu_id=gpu_id, model=model,
+            alternate_background_path=alternate_background_path, alternate_config_path=alternate_config_path,
+            alternate_panel_intensity=alternate_panel_intensity, mode_switch=self.phase_mode_switch,
+            mode_changed=self.phase_mode_changed,
+        ))
 
     def dpct(
         self,

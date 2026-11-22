@@ -115,7 +115,9 @@ def draw_pattern(figure, panel: PanelGeometry, label: str, weights: tuple[int, .
 
     weights = pattern_weights(panel, weights)
     figure.clear()
-    ax = figure.add_subplot()
+    # Keep both axes valid when the dock is temporarily squeezed during resize.
+    figure.set_layout_engine("none")
+    ax = figure.add_axes((.17, .17, .64, .70))
     points = panel.coordinates()
     radius = panel.radii_mm[-1]
     cmap = LinearSegmentedColormap.from_list("led-blue", ["#f4f8ff", "#83b0e9", "#084d9a"])
@@ -131,5 +133,6 @@ def draw_pattern(figure, panel: PanelGeometry, label: str, weights: tuple[int, .
     ax.set(aspect="equal", xlim=(-1.16 * radius, 1.16 * radius),
            ylim=(-1.16 * radius, 1.16 * radius), xlabel="X (mm)", ylabel="Y (mm)")
     ax.set_title(f"{panel.name} · {label}", fontsize=10, wrap=True)
-    figure.colorbar(plot, ax=ax, orientation="vertical", fraction=.06, pad=.04,
+    scale = figure.add_axes((.83, .17, .035, .70))
+    figure.colorbar(plot, cax=scale, orientation="vertical",
                     ticks=(0, 64, 128, 192, 255), label="8-bit weight")

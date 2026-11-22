@@ -8,7 +8,11 @@ import pytest
 
 from redsun_aht.configurations.profile import read_instrument_profile
 from redsun_aht.presenter.led_patterns import (
-    DIAGNOSTIC, PANELS, LedPatternPresenter, draw_pattern, graded_semicircle,
+    DIAGNOSTIC,
+    PANELS,
+    LedPatternPresenter,
+    draw_pattern,
+    graded_semicircle,
 )
 
 
@@ -54,6 +58,23 @@ def test_holospim_plot_uses_one_marker_and_label_per_index(tmp_path):
     assert [t.get_text() for t in axes.texts] == list(map(str, range(91)))
     figure.savefig(tmp_path / "preview.png")
     assert (tmp_path / "preview.png").stat().st_size > 1000
+
+
+@pytest.mark.filterwarnings("error::UserWarning")
+def test_led_plot_draws_as_dock_height_changes():
+    pytest.importorskip("matplotlib")
+    from matplotlib.backends.backend_agg import FigureCanvasAgg
+    from matplotlib.figure import Figure
+
+    panel = PANELS["arh"]
+    figure = Figure(layout="constrained")
+    canvas = FigureCanvasAgg(figure)
+    draw_pattern(figure, panel, DIAGNOSTIC, graded_semicircle(panel))
+    for height in (4.2, 1.1, .35, 4.2):
+        figure.set_size_inches(3.6, height)
+        canvas.draw()
+        assert len(figure.axes) == 2
+        assert all(ax.bbox.width > 0 and ax.bbox.height > 0 for ax in figure.axes)
 
 
 def test_profile_sources_are_relative_to_profile(tmp_path):

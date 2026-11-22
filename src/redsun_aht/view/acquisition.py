@@ -11,11 +11,10 @@ Changed for :mod:`redsun_aht`:
   declares, and the notice comes from
   :mod:`redsun_aht.presenter.acquisition`. The donor's app-specific class name
   is not carried over.
-- The page is the built-in acquisition view unchanged: the plan list, the
+- The page uses the built-in acquisition view: the plan list, the
   device checkboxes, the frame-count field, the Run/Stop controls and the
   outcome lines all come from :class:`redsun.view.qt.builtins.AcquisitionView`.
-  This module adds only the readable control for a device role the session does
-  not declare.
+  This module adds a missing-device control and the ARH phase-stream selector.
 - Importing this module installs the entry, as in the donor; declaring the view
   in a session is what imports it, so the entry is in place before any page is
   built.
@@ -26,6 +25,8 @@ from __future__ import annotations
 from typing import TYPE_CHECKING
 
 import magicgui.widgets as mgw  # noqa: TC002
+from psygnal import Signal
+from qtpy import QtCore
 from qtpy import QtWidgets as QtW
 from redsun.view.qt._device_sequence_edit import DeviceSequenceEdit
 from redsun.view.qt._widget_factory import WIDGET_FACTORY_MAP
@@ -144,11 +145,37 @@ install_missing_device_control()
 
 
 class AcquisitionView(_BuiltinAcquisitionView):
-    """The built-in acquisition page, with the app's empty-device control installed.
+    """Acquisition view with the optional live phase mode selector."""
 
-    The page behaves as the framework's own does: a plan list, the selected
-    plan's device checkboxes, its frame count, the Run and Stop controls and
-    the outcome of the last run. Declaring this class as the session's
-    acquisition page is what imports the module, and so what installs the
-    control above.
-    """
+    sig_phase_mode_requested = Signal(str)
+    phase_mode_changed = QtCore.Signal(object)
+
+    def __init__(self, name: str, parent: QtW.QWidget) -> None:
+        super().__init__(name, parent)
+        # A stacked widget propagates the tallest plan's minimum height to
+        # the dock, even when a shorter plan is selected.
+        plan_scroll = QtW.QScrollArea(self)
+        plan_scroll.setWidgetResizable(True)
+        plan_scroll.setFrameShape(QtW.QFrame.Shape.NoFrame)
+        self.layout().replaceWidget(self._stack, plan_scroll)
+        plan_scroll.setWidget(self._stack)
+
+        self._phase_stream = QtW.QGroupBox("Live phase stream", self)
+        phase_layout = QtW.QFormLayout(self._phase_stream)
+        self._phase_mode = QtW.QComboBox(self._phase_stream)
+        self._phase_mode.addItem("DPC", "dpc")
+        self._phase_mode.addItem("qOBM", "qobm")
+        self._phase_mode.setToolTip("Switch after the current four-shot cycle")
+        self._phase_mode.activated.connect(
+            lambda _index: self.sig_phase_mode_requested.emit(self._phase_mode.currentData())
+        )
+        self.phase_mode_changed.connect(self._show_phase_mode)
+        phase_layout.addRow("Mode", self._phase_mode)
+        self.layout().addWidget(self._phase_stream)
+        self._phase_stream.hide()
+
+    @QtCore.Slot(object)
+    def _show_phase_mode(self, model: str | None) -> None:
+        if model is not None:
+            self._phase_mode.setCurrentIndex(self._phase_mode.findData(model))
+        self._phase_stream.setVisible(model is not None)

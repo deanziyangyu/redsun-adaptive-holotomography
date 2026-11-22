@@ -22,6 +22,84 @@ the status display. Button requests follow
 The service retains ownership of its MMCore connection. See the
 [AAAOTF setup and controls](aaaotf.md).
 
+## ARH hand-eye acquisition
+
+Hold LX4000 F fixed during ARH calibration to preserve the back focal plane.
+Use ZDT for calibration focus sweeps. In Acquisition, `arh_hand_eye_3d`
+can collect signed LX4000 XY samples with `sample_z=False`. Select the
+LX4000 stage and DCAM, set illumination separately, and reserve the camera
+for software snaps.
+
+With `focus_planes=0`, the plan collects one anchor image and a positive and
+negative probe per selected axis. Its `sample_z` moves and encoded focus
+stacks use LX4000 F and are available for a separate F-axis cross-check.
+For such a diagnostic stack, use an odd `focus_planes` count from 3 to 15
+and first run with `preview_only=True`. Pass the resulting
+`*.hand_eye_path.json` to the ARH simulator review with `--check-backlash`.
+Use the original preview and review files for capture. The capture saves
+camera frames in Zarr and encoder positions in `hand_eye_path.json`.
+
+```text
+ARH Acquisition → signed XY capture → Zarr + encoder positions → offline RTASPT ECC and fit
+                → optional F diagnostic → preview and simulator review → reviewed stack
+```
+
+Use the offline commands below to register frames and fit the prismatic
+response. Virtual reorientation consumes existing axis calibration. The
+three- or four-point [roll/pitch calibration](#rollpitch-calibration) uses
+ZDT focus at matched XY features with F and yaw held. Yaw base-frame
+centering and metric rotary-axis fitting use separate experiment workflows.
+
+## Roll/pitch calibration
+
+```text
+Recipe → extent preview → simulator review → DPC extent capture → extent.json
+Recipe + extent.json → probe preview → simulator review → corner ZDT stacks
+                                              → paired roll/pitch fit + combined-pose holdout
+Workspace receipts → dependency check → Roll/pitch workflow layer
+```
+
+Use a fresh workspace directory. Create `recipe.json` with schema
+`redsun.arh.roll-pitch-calibration.recipe.v1`. The transferable inputs are:
+
+| Fields | Use |
+|---|---|
+| `transfer_lx4000_xyz_um`, `transfer_zdt_tenths`, `zdt_um_per_tenth` | Measured transfer XY and fixed F, verified ZDT transfer, and the controller scale in µm per tenth-degree. |
+| `reference_counts`, `rotary_takeup`, `maximum_xy_backlash_um` | Starting roll/pitch/yaw counts, each axis's Due `steps`, `reference` and `flank`, and reviewed XY backlash in µm. |
+| `camera_roi_yx`, `camera_roi_xy_origin`, `exposure_ms`, `stage_xy_to_image_uv_px_per_um` | Measured camera height and width, optional ROI origin (default `[0,0]`), exposure, and the signed XY-to-image Jacobian. |
+| `survey_center_xyz_um`, `survey_pitch_xy_um`, `survey_rows`, `survey_columns` | Survey center in controller X, Y and nominal ZDT µm, XY pitch and grid dimensions (defaults 3 × 3). |
+| `corner_count`, `texture_floor_rad`, `min_correlation` | Choose 3 or 4 corners (default 4), DPC texture threshold (default 0.02 rad), and template correlation floor (default 0.55). |
+| `roll_probe_counts`, `pitch_probe_counts`, `focus_planes`, `focus_step_um` | Signed individual probe sizes (default +6 counts each), focus planes (default 10), and nominal ZDT spacing (default 10 µm). The combined pose uses both probes as a holdout. |
+| `probe_offsets_xyz_um`, `adaptive_focus` | Optional per-view XYZ center corrections keyed by `zero`, `roll`, `pitch`, or `combined`. Set `adaptive_focus` to stop after two confirming drops. By default the full window is sampled. |
+| `dpc_panel_intensity`, `allow_reviewed_xy_override` | Green panel intensity (default 8) and optional reviewed XY travel override (default false). Park FW1000 at `518BP32`. |
+
+1. Run `arh_preview_roll_pitch_calibration` with the recipe and output
+   `extent-preview.json`. Use the ARH `check_tiled_reorientation.py` review
+   with the surveyed simulator XY origin and the commissioned scene to write
+   `extent-review.json`.
+2. Run `arh_run_roll_pitch_calibration` with both files, output directory
+   `extent/`, the DPC YAML and the matched median TIFF. It reconstructs a
+   single DPC plane at each survey
+   field and chooses separated landmarks from the main connected footprint.
+   `extent/extent.json` flags when the footprint reaches the survey boundary.
+3. Run the preview action again with `extent_path=extent/extent.json` and
+   output `probe-preview.json`. Review this path into `probe-review.json`,
+   then run acquisition into `probes/` with the same median, DPC YAML and backend.
+   It holds F and yaw fixed and captures the baseline, roll, pitch and
+   combined views. Each stack records settled ZDT, phase TIFFs and the two
+   tracked focus scores. Unqualified corner heights remain in the receipt.
+4. After return to transfer, `probes/fit.json` reports the baseline plane,
+   paired XYZ changes, individual roll/pitch responses and mixed-pose
+   residual. Three noncollinear heights fit a plane. A fourth supplies a
+   residual check. The fitted count correction is a candidate for separate
+   review. Use `arh_fit_roll_pitch_calibration` to rerun the fit from a
+   complete saved capture.
+
+Run `arh_roll_pitch_workflow` on the workspace at any step. It verifies
+the artifact dependencies, writes `workflow.json`, and updates the
+**Roll/pitch workflow** image layer. The review and capture actions remain
+explicit so an operator can check each proposed motion envelope.
+
 ## Offline hand-eye registration
 
 ```text
@@ -52,6 +130,140 @@ The shared GPU ECC adapter also supports Euclidean warps for offline rotary
 analysis. It checks the forward and reverse cycle at crop corners and reports
 the inverse rigid warp. Callers should rectify anisotropic image coordinates
 before using a Euclidean warp to fit a physical pivot.
+
+## ARH virtual reorientation
+
+The `arh_virtual_reorientation` plan takes a calibration JSON, a material point
+in its physical reference frame, and signed rotary changes in controller
+counts. The calibration provides the controller XYZ setting that centers the
+chosen point at the reference count pose, the measured rotary lines, the
+count-to-angle scales and the prismatic response in physical XYZ. XYZ targets
+are LX4000 X/Y and ZDT focus, all in micrometres. Each uncalibrated rotary
+axis must stay fixed. In particular, yaw requires a supplied yaw line.
+
+```text
+Redsun Acquisition or RunEngine
+  → measured lines in the reference pose + specimen point + signed counts
+  → yaw / pitch / roll transform composition + prismatic compensation
+  → reference and predicted controller waypoints in JSON + calibration hash
+```
+
+This preview opens no devices. It emits a Bluesky run with the calibration
+hash and receipt path. The receipt is marked `motion_eligible: false`.
+A physical check consumes reviewed targets through a separate instrument
+workflow with its own route, readback, optical verification and return.
+
+## Single-field virtual reorientation
+
+```text
+One specimen field + requested poses → arh_preview_single_field_reorientation
+  → ARH mesh review → arh_acquire_single_field_reorientation
+  → shared Due, DCAM and optical controls → field TIFFs + pose journal + verified return
+```
+
+Use the single-field actions in Acquisition to revisit one material point
+under one or more calibrated rotations. The recipe schema is
+`redsun.arh.single-field-reorientation.recipe.v1`. Use the same calibration,
+transfer, backlash and camera settings as the tiled recipe below. Set
+`field_reference_xyz_um` to `[LX4000 X, LX4000 Y, ZDT focus]` at the selected
+field in the calibrated reference pose. Give `calibrated_point_xyz_um` in
+the calibration's physical frame at its controller reference. Omit rows,
+columns, pitch, grid anchor and focus slope.
+
+Each `views` entry gives an `id` and signed `delta_counts`. You can request
+a tilted view directly. A yaw move requires a calibrated yaw line. By default
+each view collects one fluorescence and four DPC frames at the predicted
+focus. Set `planes` to an odd number from 3 to 31 and give `z_step_tenths`
+for a stack. `scout_step_tenths` controls the optional focus scout and
+defaults to 0 for a single plane and 12 for a stack.
+
+Run the same simulator review and optional workcell monitoring described
+below. In the viewer, `--tile field` displays the predicted science center.
+The capture records the measured field and returns to the transfer pose
+after each view. For SLAR volume replay, collect at least three planes in
+each view and include `stage_xy_to_image_uv_px_per_um`. Those stacks use
+the existing `arh_reconstruct_tiled_reorientation` action. A single-plane
+run writes a five-channel `CYX` science TIFF and a paired dark TIFF per view.
+
+## Tiled virtual reorientation and SLAR fusion
+
+```text
+Calibration + specimen grid recipe → arh_preview_tiled_reorientation → preview.json
+  → ARH mesh review → exact-preview simulator receipt
+  → arh_acquire_tiled_reorientation → Due service + LX4000 + DCAM + Spectra + FW1000
+  → capture.json + five-channel science TIFFs + paired fluorescence dark TIFFs
+      └─ settled poses and optional workcell stills → app Image panel + ARH viewer feed
+  → arh_reconstruct_tiled_reorientation → Redsun quantitative DPC phase → SLAR
+  → within-view mosaics → fluorescence pose fit → shared fluorescence / DPC fusion
+```
+
+`arh_preview_tiled_reorientation` takes the same calibration JSON as the
+single-point preview, a grid recipe and a fresh output path. The recipe schema
+is `redsun.arh.tiled-reorientation.recipe.v1`.
+
+| Recipe fields | Meaning |
+|---|---|
+| `rows`, `columns`, `pitch_xy_um`, `anchor_grid` | Grid dimensions (default 3 × 3), X and Y pitch in µm, and the zero-based row and column corresponding to the selected point (default `[0, 0]`). Rows advance X and columns advance Y. |
+| `calibrated_point_xyz_um`, `grid_reference_xyz_um` | Point used to define the virtual reorientation calibration and the new grid anchor's measured controller `[LX4000 X, LX4000 Y, ZDT focus]` in µm. |
+| `transfer_lx4000_xyz_um`, `transfer_zdt_tenths`, `zdt_um_per_tenth` | Measured fixed-F transfer pose and Due-reported controller scale. ARH's nominal scale is `2540 / 3600` µm per tenth of a degree. |
+| `stage_xy_to_image_uv_px_per_um`, `focus_slope_um_per_um` | Signed two-by-two camera Jacobian and optional `[dz/dx, dz/dy]` measured at zero. |
+| `camera_roi_yx`, `camera_roi_xy_origin`, `exposure_ms` | Verified ROI height and width, sensor X and Y origin (default `[0, 0]`), and exposure in ms. |
+| `rotary_takeup`, `maximum_xy_backlash_um` | Due `steps`, `reference` and `flank` for each rotary axis and reviewed X/Y backlash limits in µm. |
+| `views` | Ordered objects with `id`, `delta_counts`, `z_step_tenths`, optional odd `planes` (default 21), `scout_step_tenths` (default 12, 0 disables the scout), and optional measured `controller_correction_xyz_um`. The first view has zero offsets. The tiled workflow holds yaw fixed. |
+| `excitation_pct`, `dpc_panel_intensity`, `allow_reviewed_xy_override` | Optional 470 cyan percentage (default 100), green DPC panel byte (default 8), and temporary XY bounds override (default `false`). |
+
+Run the ARH checkout's `05_simulations/check_tiled_reorientation.py` with
+`--preview`, `--config`, `--simulator-zero-xy-um X Y` and `--review-out` using
+the matched simulator camera/stage geometry and surveyed XY origin. The
+checker covers the same-flank rotary approach and return, padded XY paths and
+the full ZDT window including any adaptive scout shift.
+For fixed-angle translation, the checker uses swept bounds or midpoint mesh
+distance and maximum relative travel to certify whole segments. Inconclusive
+segments and rotary sweeps use endpoint and midpoint checks first, followed by
+the remaining samples. `--sample-every-pose` runs the reference mesh checks.
+The receipt records covered samples, segment clearance attempts and individual
+pose queries separately.
+
+`arh_acquire_tiled_reorientation` takes the unchanged preview and its matching
+review, a new output directory and `confirm_exclusive_camera=True`. It uses
+the persistent Due service and firmware supporting `SHOTMEAS?` and `BC?`.
+The plan verifies the transfer position, take-up settings, optics and exposure.
+It holds the 518BP32 slot, records encoder and camera receipts, and returns to
+the transfer pose after each view. Each completed tile appears in `capture.json`
+with hashes for the unsigned 16-bit `ZCYX` science TIFF and paired `IYX` dark
+TIFF. A failed run preserves completed tiles and stops the stages.
+
+### Running from the Acquisition GUI
+
+Start the ARH GUI with `aht session arh -- --profile PROFILE.yml`. Open the
+Acquisition tab and select `arh_preview_tiled_reorientation`. Build the
+preview with the calibration and recipe, then run the simulator mesh review.
+Select `arh_acquire_tiled_reorientation`, choose LX4000, DCAM, Due, Spectra
+and FW1000, and enter the reviewed files and a new output directory. Stop
+the DCAM live stream first. With a separate idle workcell camera, select
+`workcell` under `webcam` or choose the optional recorder under
+`workcell_recorder`. The Image panel shows the still at each settled tilt
+and return, and the run directory retains those PNGs. Observer errors appear
+with the associated pose and acquisition continues.
+
+Open the ARH simulator viewer with its `--unified` and `--listen` flags and
+the same scene used in the mesh review. Use `05_simulations/show_tiled_reorientation.py`
+to display a planned view or tile offline, or use `--follow` on the new
+`capture.json` to display the last settled tilt, tile transfer or return as
+the plan runs. It reads the run journal and sends virtual poses to the
+simulator over loopback. Workcell images provide an independent physical
+view of the gimbal.
+
+`arh_reconstruct_tiled_reorientation` is available when the presenter has
+`slar_python` configured. Provide the completed capture, the four-group `CYX`
+background median and acquisition receipt, matching DPC YAML and a fresh
+output directory. Redsun reconstructs each DPC plane before the SLAR fusion.
+The selected SLAR interpreter must contain `slar.io.tiled_reorientation`.
+For development, supply the matching SLAR repository with `slar_checkout`.
+The process log records the two isolated workers. The result contains a phase
+index, within-view mosaics, a native SLAR scene, and fused `ZYX` fluorescence,
+DPC phase and view-count volumes. The SLAR receipt reports fallback to the
+kinematic seeds if fluorescence coverage fails to connect the pose graph.
 
 ## Paired fluorescence and transmission mosaics
 
@@ -179,6 +391,13 @@ panel intensity to use the center LED. Select the legacy backend to use
 the prior ZDT software stack protocol. A fault or cancelled SHOT requires
 reconciliation before starting another SHOT run.
 
+The Due service reads the nominal screw lead at startup with `?z`.
+Software stacks record the lead and its source alongside the angular
+definition and nominal micrometre targets. The relative ZDT stack uses
+the same scale to quantize requested spacing. Earlier X-stack firmware
+uses the historical 1 mm/rev assumption, labelled `legacy_assumption`
+in software stack metadata.
+
 ### ARH completed-capture reconstruction
 
 The ARH acquisition page offers `arh_reconstruct_capture` when its profile sets
@@ -234,7 +453,81 @@ FastCS service → ophyd-async device → Bluesky plan → RunEngine documents
 | `contracts/`, `plans/` | Acquisition requests, frame and run identity, and plan orchestration |
 | `presenter/`, `view/` | Run-document routing, detector controls and image display |
 | `storage/` | Zarr frame storage, manifests and plane receipts |
-| `dpct_tiff.py`, `idt_tiff.py`, `scientific/reconstruction/` | Offline TIFF loading, DPCT and linear IDT kernels, and output provenance |
+| `dpct_tiff.py`, `idt_tiff.py`, `scientific/reconstruction/` | Offline TIFF loading, quantitative DPC and DPCT, linear IDT kernels, and output provenance |
+
+## Live DPC in Acquisition
+
+```text
+Four Due patterns + DCAM → blank-field cycles → one median per pattern → TIFF
+Saved TIFF median or raw cycles → Redsun DPC worker → shared quantitative reconstruction
+Shared optics, reference correction and CUDA runtime → DPC planes and offline DPCT volumes
+Four fresh Due frames → DPC phase in radians → latest-frame buffer → DPC phase (rad) layer
+Live mode request → next four-shot cycle → matching illumination and prepared DPC or qOBM worker
+```
+
+1. Stop the DCAM live view and set the exposure, ROI and filter for DPC.
+   For a new reference, position the specimen off the field and run
+   `arh_snap_dpc_background`. Select DCAM, Due, Spectra and FW1000. Give a
+   fresh TIFF path and a cycle count (default 20). The plan closes the Spectra
+   shutter, captures the four Due patterns for each cycle, and saves their
+   separate medians with the acquisition settings.
+2. Bring the specimen into view with the same optics, then run
+   `arh_stream_dpc`. Select the same devices and provide the TIFF and DPC YAML. Use
+   `background_format=median` for a saved Redsun or PyHoloLab median, or
+   `cycles` to compute the pattern medians from a TIFF of complete raw cycles.
+   Use flattened `TYX` shots or a `TCYX` stack with four channels per cycle.
+   Raw cycles must follow Due command order `11, 12, 13, 14`. The YAML maps
+   the four shots to its source azimuths. Legacy medians use the YAML's solver
+   order and rely on the operator to match the original optics. Redsun TIFFs
+   include the ROI origin, exposure, filter slot and panel settings for validation.
+3. Confirm exclusive camera use. Leave `frames=0` to stream until Stop, or
+   enter the number of phase images for a finite run. The Image panel updates the
+   **DPC phase (rad)** layer after each four-shot cycle. The plan keeps the
+   newest phase image and blanks the panel between cycles and at shutdown.
+
+Tikhonov is the default. Select `tv` to use the DPC YAML's TV settings.
+Streaming, roll/pitch calibration and tiled phase replay share the DPC
+solver in `scientific/reconstruction/quantitative.py`. Their default is
+`backend=cupy` with `gpu_id=0`, using the app environment's `gpu-cupy` extra.
+On Windows, `scripts/run_session.ps1` selects an installed CUDA 12 toolkit
+for the CuPy CUDA 12 wheel. Use `-CudaToolkit` to select a specific installation.
+Select `backend=cpu` to use NumPy. The worker warms up before the
+first sample cycle and keeps the median and transfer functions on the GPU
+in CuPy mode.
+The worker returns signed phase as float32. A slow preview drops display
+updates through the existing one-slot buffer.
+
+## qOBM reconstruction
+
+Select `model=qobm` in both `arh_snap_dpc_background` and `arh_stream_dpc`.
+This uses Due PWM channels 1–4 in acquisition order. Set the PWM level with
+`panel_intensity` and use a matching qOBM median. The image appears in
+**qOBM phase (rad)**. Keep the same exposure, camera ROI, filter and PWM
+level for the blank and the sample.
+
+To switch modes during one stream, set `model` to the starting mode and
+give `alternate_background_path` the other mode's median TIFF. Set
+`alternate_config_path` if the other mode uses a separate YAML and
+`alternate_panel_intensity` if it uses a different LED level. Once both
+references are prepared, **Live phase stream** in Acquisition
+shows the DPC/qOBM selector. It takes effect after the current four-shot
+cycle. The camera exposure, ROI and filter must match both references.
+qOBM always uses Tikhonov, including when switching from DPC TV.
+
+Redsun reads the PyHoloLab `solvers.qobm` YAML settings, including source
+azimuth, elevation, Gaussian width, `shots_order`, `inv_bg_divide` and
+Tikhonov `alpha`. The Gaussian source model is shared with qOBT. qOBM
+computes two normalized differences from opposed sources and returns
+signed float32 phase. Its supported method is Tikhonov.
+
+```console
+aht reconstruct-tiff --solver qobm --sample sample.tif --reference median.tif --config recon.yml --output phase.tif --backend cupy
+```
+
+The TIFF sample declares `CYX`, `ZCYX` or `TCYX` with four channels in
+acquisition order. The reference is a `CYX` median or `TCYX` blank repeats
+in acquisition order. Omit `--reference` if `background_removal` is disabled
+in the YAML. The output retains the sample's time or Z axis when present.
 
 ## Offline DPCT reconstruction
 
@@ -242,7 +535,13 @@ FastCS service → ophyd-async device → Bluesky plan → RunEngine documents
 flowchart LR
     I[Declared-axis TIFFs and YAML] --> P[DPCT normalization by Z plane]
     I --> Q[IDT channel-wise reference and illumination calibration]
-    P --> T[XY-tiled DPCT]
+    P --> T[Quantitative reconstruction: XY-tiled DPCT]
+    S[Four-shot ARH DPC] --> D[Quantitative reconstruction: 2D DPC]
+    B[Four-shot qOBM PWM or TIFF] --> M[Quantitative reconstruction: 2D qOBM]
+    C[Shared optics, reference division and CUDA runtime] --> T
+    C --> D
+    C --> M
+    M --> F[Phase layer or signed float32 TIFF]
     Q --> L[Linear Fourier IDT through optical defocus]
     T --> O[ImageJ RI TIFF and provenance]
     L --> O
@@ -463,8 +762,9 @@ flowchart LR
     H["Hardware dock LED Array"] --> A
     H --> LP["LED pattern presenter"] --> PL["Matplotlib LED Pattern Preview"]
     F["Profile or imported pattern files"] --> LP
-    A --> M["Due rotary and LED Array PVs"]
+    A --> M["Due rotary, LED Array and ZDT PVs"]
     M --> N["Due service serial owner"]
+    N --> FWD["Due firmware and nominal ZDT lead"]
     J["XYZ positioner"] --> S
     W["Workcell recording PVs"] --> V["OpenCV worker"]
     A --> Q["Workcell Snap and Status PVs"] --> V

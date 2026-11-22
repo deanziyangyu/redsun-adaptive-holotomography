@@ -732,6 +732,7 @@ class UnifiedMcu:
         bind_stage: bool = True,
         hold_illumination: bool = False,
         shot_intensity: int | None = None,
+        pattern_intensities: dict[int, int] | None = None,
     ) -> None:
         """Run one configured MCU shot sequence with one host snap per ready event.
 
@@ -751,7 +752,14 @@ class UnifiedMcu:
             raise ValueError("snap timeout must be positive and below firmware timeout")
         if shot_intensity is not None and (type(shot_intensity) is not int or not 0 <= shot_intensity <= 255):
             raise ValueError("Shot intensity must be a byte")
-        intensity_suffix = "" if shot_intensity is None else f" {shot_intensity}"
+        if pattern_intensities is not None and (
+            shot_intensity is not None or any(
+                type(pattern) is not int or not 1 <= pattern <= 5
+                or type(value) is not int or not 0 <= value <= 255
+                for pattern, value in pattern_intensities.items()
+            )
+        ):
+            raise ValueError("Provide a byte intensity per pattern or one common intensity")
         patterns = tuple(patterns)
         if len(patterns) != definition.count * shots_per_plane or any(
             type(value) is not int or not 1 <= value <= 5 for value in patterns
@@ -787,6 +795,8 @@ class UnifiedMcu:
                 for index, pattern in enumerate(patterns):
                     plane = index // shots_per_plane
                     target = definition.first + definition.step * plane
+                    intensity = shot_intensity if pattern_intensities is None else pattern_intensities.get(pattern)
+                    intensity_suffix = "" if intensity is None else f" {intensity}"
                     await self._write(f"SHOT {definition.run_id} {index} {pattern}{intensity_suffix}")
                     event = await self._line(timeout_s=9.0)
                     if (
