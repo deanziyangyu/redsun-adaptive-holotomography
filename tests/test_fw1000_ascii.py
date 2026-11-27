@@ -4,7 +4,11 @@ import unittest
 from collections import deque
 from unittest.mock import patch
 
-from redsun_aht.robotic.device.fw1000_ascii import FW1000ASCII, FW1000ProtocolError, LX4000FilterWheel
+from redsun_aht.robotic.device.fw1000_ascii import (
+    FW1000ASCII,
+    FW1000ProtocolError,
+    LX4000FilterWheel,
+)
 
 
 class SerialScript:
@@ -64,9 +68,14 @@ class TestFW1000ASCII(unittest.TestCase):
             (b"?", b"3"),
             (b"?", b"3"),
         )
-        with patch("redsun_aht.robotic.device.fw1000_ascii.monotonic", side_effect=(0.0, 1.0)):
-            with self.assertRaises(TimeoutError):
-                FW1000ASCII(serial).move(2, settle_timeout=0.001)
+        with (
+            patch(
+                "redsun_aht.robotic.device.fw1000_ascii.monotonic",
+                side_effect=(0.0, 1.0),
+            ),
+            self.assertRaises(TimeoutError),
+        ):
+            FW1000ASCII(serial).move(2, settle_timeout=0.001)
 
 
 class LX4000Script:

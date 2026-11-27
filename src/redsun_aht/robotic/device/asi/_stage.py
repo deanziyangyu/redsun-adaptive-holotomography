@@ -149,13 +149,14 @@ class AsiXYStage:
         self._sleep = sleep
         self._connect_lock = asyncio.Lock()
         self._move_lock = asyncio.Lock()
-        # A stop request ends the wait, not the command: the controller comes to rest short of
-        # the target, so the bounded move reports where it stopped instead of polling until its
-        # own timeout. Measured 2026-10-31: a halted 400 um lane left the service busy for the
-        # whole move timeout while the stage was already at rest 200 um in.
+        # A stop request ends the wait, not the command: the controller comes to rest
+        # short of the target, so the bounded move reports where it stopped instead of
+        # polling until its own timeout. Measured 2026-10-31: a halted 400 um lane left
+        # the service busy for the whole move timeout while the stage was already at
+        # rest 200 um in.
         self._halt_requested = asyncio.Event()
-        # The last position the telemetry observer saw, kept so a settle timeout can report both
-        # the direct read and the observed track (2026-10-30).
+        # The last position the telemetry observer saw, kept so a settle timeout can
+        # report both the direct read and the observed track (2026-10-30).
         self._last_observed_tenths: tuple[float, float] | None = None
         self._origin_xy_um: tuple[float, float] | None = None
         self._origin_tenths: tuple[float, float] | None = None
@@ -313,7 +314,11 @@ class AsiXYStage:
             approach = self._absolute_takeup_approach(target)
             index = 0 if axis == "x" else 1
             if approach is not None and approach[index] != target[index]:
-                point = (approach[0], target[1]) if axis == "x" else (target[0], approach[1])
+                point = (
+                    (approach[0], target[1])
+                    if axis == "x"
+                    else (target[0], approach[1])
+                )
                 await self._move_xy_locked(point, axis=axis.upper())
             return await self._move_xy_locked(target, axis=axis.upper())
 
@@ -322,20 +327,21 @@ class AsiXYStage:
     ) -> tuple[float, float]:
         """Move by one paired relative displacement.
 
-        A jog is a plain bounded relative move: one command, to the displacement the caller
-        asked for. The take-up lives in the controller's anti-backlash setting, the
-        ``--backlash-mm`` distance this stage writes as ``2HB`` on connect, and that setting is
-        the single compensation for the play. An earlier version of this method added a second,
-        client-side take-up: it stepped to one *backlash behind* the requested target first and
-        then forward onto it. That 16 um was a configured policy, not a measurement - a revisit
-        landed within 1.4 um after hundreds of micrometres of travel, which bounds the live
-        residual play at roughly 1-2 um. A 16 um software take-up is therefore larger than the
-        physical play: it lands the axis on the opposite flank and spends about 32 um of travel
-        per reversal, so it is gone and the controller's setting is left to do the work alone.
+        A jog is a plain bounded relative move: one command, to the displacement the
+        caller asked for. The take-up lives in the controller's anti-backlash setting,
+        the ``--backlash-mm`` distance this stage writes as ``2HB`` on connect, and that
+        setting is the single compensation for the play. An earlier version of this
+        method added a second, client-side take-up: it stepped to one *backlash behind*
+        the requested target first and then forward onto it. That 16 um was a configured
+        policy, not a measurement - a revisit landed within 1.4 um after hundreds of
+        micrometres of travel, which bounds the live residual play at roughly 1-2 um. A
+        16 um software take-up is therefore larger than the physical play: it lands the
+        axis on the opposite flank and spends about 32 um of travel per reversal, so it
+        is gone and the controller's setting is left to do the work alone.
 
         Absolute moves carry an extra approach move only through the opt-in
-        ``absolute_takeup_um`` setting: a long one-directional scan does not reverse, and
-        an extra move per frame would cost cadence. See ``move_xy``.
+        ``absolute_takeup_um`` setting: a long one-directional scan does not reverse,
+        and an extra move per frame would cost cadence. See ``move_xy``.
         """
         _require_xy(delta_xy_um, "XY displacement")
         async with self._move_lock:
@@ -368,7 +374,10 @@ class AsiXYStage:
             self._client.close()
 
     async def _move_xy_locked(
-        self, target_xy_um: tuple[float, float], *, axis: str | None = None,
+        self,
+        target_xy_um: tuple[float, float],
+        *,
+        axis: str | None = None,
     ) -> tuple[float, float]:
         if self._origin_xy_um is None:
             raise RuntimeError("call connect() before requesting stage motion")
@@ -380,17 +389,20 @@ class AsiXYStage:
             f"move_xy target counts={target_tenths} um={target_xy_um} "
             f"counts_per_um={self._counts_per_um}"
         )
-        # Skip an axis the command does not move. Restating it is not a no-op on this controller: with its
-        # anti-backlash distance configured - the written 2HB setting, which is the single compensation for
-        # the play - a sub-play command (including zero) is treated as a reversal and the axis travels about
-        # two backlashes and returns. Measured on the stage alone, a 0.16 um y command produced a 31.0 um
-        # excursion, 0.00 um with compensation disabled, and 0.00 um when y was not commanded. A traverse
-        # from one row to the next changes only x, so it must command only x.
+        # Skip an axis the command does not move. Restating it is not a no-op on this
+        # controller: with its anti-backlash distance configured - the written 2HB
+        # setting, which is the single compensation for the play - a sub-play command
+        # (including zero) is treated as a reversal and the axis travels about two
+        # backlashes and returns. Measured on the stage alone, a 0.16 um y command
+        # produced a 31.0 um excursion, 0.00 um with compensation disabled, and 0.00 um
+        # when y was not commanded. A traverse from one row to the next changes only x,
+        # so it must command only x.
         #
-        # That configured distance is a policy value, not a measurement: a revisit landed within 1.4 um
-        # after hundreds of micrometres of travel, which bounds the live residual play at about 1-2 um. So
-        # the controller's setting is the one compensation, and neither the jog nor this axis skip adds a
-        # second one of its own.
+        # That configured distance is a policy value, not a measurement: a revisit
+        # landed within 1.4 um after hundreds of micrometres of travel, which bounds the
+        # live residual play at about 1-2 um. So the controller's setting is the one
+        # compensation, and neither the jog nor this axis skip adds a second one of its
+        # own.
         unchanged = None
         if previous is not None:
             previous_tenths = tuple(
@@ -456,7 +468,9 @@ class AsiXYStage:
             point = target_xy_um[index] - math.copysign(takeup_um, step)
             low = origin[index] - self._max_xy_offset_um
             high = origin[index] + self._max_xy_offset_um
-            clamped = min(max(point, low), high) if self.travel_bounds_enabled else point
+            clamped = (
+                min(max(point, low), high) if self.travel_bounds_enabled else point
+            )
             if clamped != point:
                 logger.warning(
                     f"absolute take-up for {axis} towards "
@@ -485,9 +499,10 @@ class AsiXYStage:
         )
         deadline = self._clock() + self._move_timeout_s
         polls = 0
-        # The position the move started from. Measured 2026-10-30 after a controller reboot: a
-        # 133 um move went out about 58 um and came back to where it started while a 20 um move on
-        # the same stage completed, so "returned to its start" is a signature worth naming.
+        # The position the move started from. Measured 2026-10-30 after a controller
+        # reboot: a 133 um move went out about 58 um and came back to where it started
+        # while a 20 um move on the same stage completed, so "returned to its start" is
+        # a signature worth naming.
         start_tenths: tuple[float, float] | None = None
         while True:
             busy = await self._client.is_busy_xy()
@@ -537,14 +552,15 @@ class AsiXYStage:
                     f"deadline; outcome unknown (busy={last_busy}, "
                     f"counts={last_tenths}, target={target_tenths}, "
                     f"quantized={quantized_xy_um}, "
-                    # The direct read and the last observed telemetry are both reported: on
-                    # 2026-10-30 a move timed out with the direct read 78 um short while the
-                    # telemetry had tracked the stage to within 9 um, and one number alone
-                    # could not say which source was stale.
+                    # The direct read and the last observed telemetry are both reported:
+                    # on 2026-10-30 a move timed out with the direct read 78 um short
+                    # while the telemetry had tracked the stage to within 9 um, and one
+                    # number alone could not say which source was stale.
                     f"last_observed={self._last_observed_tenths}, "
                     f"start={start_tenths})"
                     + (
-                        "; the stage is back where it started, so the controller aborted the "
+                        "; the stage is back where it started, "
+                        "so the controller aborted the "
                         "move - check its soft limits and travel range"
                         if returned
                         else ""
@@ -567,17 +583,21 @@ class AsiXYStage:
             # Continue observing the same move; never reissue it.
             await self._sleep(min(self._poll_period_s, remaining))
 
-    def _bounded_target_counts(self, target_xy_um: tuple[float, float]) -> tuple[int, int]:
+    def _bounded_target_counts(
+        self, target_xy_um: tuple[float, float]
+    ) -> tuple[int, int]:
         self._require_in_envelope(target_xy_um)
         x, y = target_xy_um
         counts = (
             quantize_tenths(x, self._counts_per_um),
             quantize_tenths(y, self._counts_per_um),
         )
-        self._require_in_envelope((
-            tenths_to_um(counts[0], self._counts_per_um),
-            tenths_to_um(counts[1], self._counts_per_um),
-        ))
+        self._require_in_envelope(
+            (
+                tenths_to_um(counts[0], self._counts_per_um),
+                tenths_to_um(counts[1], self._counts_per_um),
+            )
+        )
         return counts
 
     def _require_in_envelope(self, target_xy_um: tuple[float, float]) -> None:

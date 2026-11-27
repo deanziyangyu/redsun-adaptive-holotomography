@@ -267,7 +267,9 @@ class OxiSerialSession:
         """Read a follow-up ASCII line without sending another command."""
         async with self._exchange_lock:
             if self._event_reader_task is not None:
-                raise RuntimeError("line reads are disabled while the event reader runs")
+                raise RuntimeError(
+                    "line reads are disabled while the event reader runs"
+                )
             self._frame_stream_usable = False
             return await self._port.read_until(expected=b"\n")
 

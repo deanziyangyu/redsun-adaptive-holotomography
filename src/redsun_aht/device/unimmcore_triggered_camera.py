@@ -57,7 +57,9 @@ class UniMMCoreTriggeredCamera:
             raise ValueError("required camera properties must be nonempty strings")
         self.continuous = continuous
         self.owns_core = owns_core
-        if max_frame_bytes is not None and (type(max_frame_bytes) is not int or max_frame_bytes <= 0):
+        if max_frame_bytes is not None and (
+            type(max_frame_bytes) is not int or max_frame_bytes <= 0
+        ):
             raise ValueError("Frame byte limit must be a positive integer")
         self._max_frame_bytes = max_frame_bytes
         self._frame_bytes = 0
@@ -106,7 +108,9 @@ class UniMMCoreTriggeredCamera:
             if min(width, height, bytes_per_pixel) <= 0:
                 raise RuntimeError("Invalid triggered camera frame layout")
             if width * height * bytes_per_pixel * count > self._max_frame_bytes:
-                raise RuntimeError("Requested stack exceeds the triggered camera frame budget")
+                raise RuntimeError(
+                    "Requested stack exceeds the triggered camera frame budget"
+                )
         self.core.clearCircularBuffer()
         # Mark attempted first: an exception may occur after the camera started.
         self._started = True
@@ -135,7 +139,10 @@ class UniMMCoreTriggeredCamera:
             if type(sequence) is not int or sequence < 0:
                 raise ValueError("invalid camera metadata counter")
             view = np.asarray(image)
-            if self._max_frame_bytes is not None and self._frame_bytes + view.nbytes > self._max_frame_bytes:
+            if (
+                self._max_frame_bytes is not None
+                and self._frame_bytes + view.nbytes > self._max_frame_bytes
+            ):
                 raise RuntimeError("Triggered camera frame budget exceeded")
             pixels = view.copy()
             self._frame_bytes += pixels.nbytes
@@ -217,14 +224,21 @@ class UniMMCoreTriggeredCamera:
             self._worker.shutdown(wait=False)
         completion = asyncio.wrap_future(self._cleanup)
         # A timed-out caller must not cancel queued native cleanup.
-        completion.add_done_callback(lambda future: future.exception() if not future.cancelled() else None)
+        completion.add_done_callback(
+            lambda future: future.exception() if not future.cancelled() else None
+        )
         await asyncio.shield(completion)
 
     @property
     def released(self) -> bool:
         """Whether camera cleanup returned successfully."""
         cleanup = self._cleanup
-        return cleanup is not None and cleanup.done() and not cleanup.cancelled() and cleanup.exception() is None
+        return (
+            cleanup is not None
+            and cleanup.done()
+            and not cleanup.cancelled()
+            and cleanup.exception() is None
+        )
 
 
 def dcam_image_number(metadata: Any) -> int:
@@ -240,7 +254,11 @@ def dcam_image_number(metadata: Any) -> int:
 
 
 def dcam_external_stack_camera(
-    core: Any, *, device: str, polarity: str, owns_core: bool = False,
+    core: Any,
+    *,
+    device: str,
+    polarity: str,
+    owns_core: bool = False,
 ) -> UniMMCoreTriggeredCamera:
     """Bind an exclusively owned DCAM core to the finite Due stack contract."""
     if polarity not in ("NEGATIVE", "POSITIVE"):

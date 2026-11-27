@@ -79,10 +79,12 @@ class AsiXYClient:
     async def move_axis_tenths(self, axis: str, tenths: int) -> None:
         """Command one axis only.
 
-        A paired move that re-states an unchanged axis is not free: this controller's backlash compensation treats
-        a sub-play command (including zero) as a reversal and drives the axis about two backlashes before returning.
-        Measured 2026-10-26 on the stage alone: a 0.16 um y command produced a 31.0 um excursion with 16 um of
-        compensation configured, 0.00 um with it disabled, and 0.00 um when the y axis was not commanded at all.
+        A paired move that re-states an unchanged axis is not free: this controller's
+        backlash compensation treats a sub-play command (including zero) as a reversal
+        and drives the axis about two backlashes before returning. Measured 2026-10-26
+        on the stage alone: a 0.16 um y command produced a 31.0 um excursion with 16 um
+        of compensation configured, 0.00 um with it disabled, and 0.00 um when the y
+        axis was not commanded at all.
         """
         await self._move_axis_tenths(axis, tenths)
 
@@ -175,14 +177,14 @@ class AsiXYClient:
     async def _read_axis_tenths(self, axis: str) -> float:
         """Read one axis position, tolerating a single out-of-step reply.
 
-        Measured on the ix71 controller, the serial stream can be one reply behind after a
-        connect, so a ``2HW`` read can return the acknowledgement of an earlier command
-        instead of a position. Two shapes were observed: ``:X=0.016000 A`` (a backlash
-        value, not ``:A``-prefixed) and ``:A Y=0.200000`` (a speed echo, ``:A``-prefixed
-        but not numeric). Both are skipped and the query repeated **once**; a second
-        mismatch stays fatal, because two consecutive non-position replies mean the
-        controller is not answering position queries at all and guessing a coordinate from
-        that would be unsafe.
+        Measured on the ix71 controller, the serial stream can be one reply behind after
+        a connect, so a ``2HW`` read can return the acknowledgement of an earlier
+        command instead of a position. Two shapes were observed: ``:X=0.016000 A`` (a
+        backlash value, not ``:A``-prefixed) and ``:A Y=0.200000`` (a speed echo,
+        ``:A``-prefixed but not numeric). Both are skipped and the query repeated
+        **once**; a second mismatch stays fatal, because two consecutive non-position
+        replies mean the controller is not answering position queries at all and
+        guessing a coordinate from that would be unsafe.
         """
         stale: str | None = None
         for attempt in range(2):

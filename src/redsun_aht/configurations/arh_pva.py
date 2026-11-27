@@ -1,11 +1,11 @@
 """Direct TCP discovery for Redsun-managed ARH services on Windows."""
 
-from contextlib import contextmanager
 import os
 import socket
+from contextlib import contextmanager
 
 from ophyd_async.epics.core import _p4p
-from redsun.services._transports import PVAccess, TRANSPORTS, add_to_env
+from redsun.services._transports import TRANSPORTS, PVAccess, add_to_env
 
 
 class DirectPVA(PVAccess):
@@ -20,13 +20,18 @@ class DirectPVA(PVAccess):
             port = os.environ.get(variable)
             if port is None:
                 continue
-            if not port.isascii() or not port.isdecimal() or not 1024 <= int(port) <= 65535:
+            if (
+                not port.isascii()
+                or not port.isdecimal()
+                or not 1024 <= int(port) <= 65535
+            ):
                 raise ValueError(f"{variable} must be a TCP port from 1024 to 65535")
             if int(port) in self._ports.values():
                 raise ValueError(f"{variable} must use a distinct TCP port")
             self._ports[service] = int(port)
 
     def reserve(self, service: str) -> dict[str, str]:
+        """Reserve a loopback server address for a managed service."""
         if service not in self._ports:
             with socket.socket() as listener:
                 listener.bind(("127.0.0.1", 0))
@@ -44,6 +49,7 @@ class DirectPVA(PVAccess):
         }
 
     def publish(self, service: str) -> None:
+        """Add a running service's loopback address to PVA discovery."""
         add_to_env("EPICS_PVA_NAME_SERVERS", f"127.0.0.1:{self._ports[service]}")
 
 
@@ -59,6 +65,7 @@ def arh_direct_pva():
     # The ophyd-async client reads name servers at construction. A later
     # standalone session has different ports even if it uses the same PVs.
     _p4p._context = None
+
     def session_context():
         if _p4p._context is None:
             _p4p._context = _p4p.Context("pva", nt=False)

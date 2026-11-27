@@ -9,8 +9,14 @@ from secrets import randbelow
 from uuid import uuid4
 
 from ophyd_async.core import (
-    SignalR, SignalRW, SignalW, StandardReadable, StandardReadableFormat,
-    callback_on_mock_put, set_mock_value, soft_signal_rw,
+    SignalR,
+    SignalRW,
+    SignalW,
+    StandardReadable,
+    StandardReadableFormat,
+    callback_on_mock_put,
+    set_mock_value,
+    soft_signal_rw,
 )
 from ophyd_async.fastcs.core import fastcs_connector
 
@@ -22,6 +28,8 @@ _DEGREES_PER_DUE_COUNT = 360.0 / 2048
 
 
 class LumencorSpectra(StandardReadable):
+    """Expose the Spectra light source through its EPICS process variables."""
+
     intensity: SignalRW[int]
     shutter_open: SignalRW[bool]
     channel: SignalRW[str]
@@ -30,6 +38,7 @@ class LumencorSpectra(StandardReadable):
         super().__init__(name=name, connector=fastcs_connector(prefix, self))
 
     async def connect(self, *args, **kwargs) -> None:
+        """Connect the light source signals to the active transport."""
         await super().connect(*args, **kwargs)
         if not kwargs.get("mock", args[0] if args else False):
             return
@@ -39,7 +48,9 @@ class LumencorSpectra(StandardReadable):
 
         async def set_shutter(opened: bool) -> None:
             if opened and await self.channel.get_value() in ("off", "brightfield"):
-                raise RuntimeError("Select an illumination preset before opening the shutter")
+                raise RuntimeError(
+                    "Select an illumination preset before opening the shutter"
+                )
 
         set_mock_value(self.intensity, 0)
         set_mock_value(self.channel, "off")
@@ -49,6 +60,8 @@ class LumencorSpectra(StandardReadable):
 
 
 class UnifiedEmmsh(StandardReadable):
+    """Expose the unified Due controller through its EPICS process variables."""
+
     commanded_steps: SignalR[str]
     rotary_enabled: SignalR[bool]
     roll_target: SignalW[int]
@@ -82,31 +95,40 @@ class UnifiedEmmsh(StandardReadable):
         super().__init__(name=name, connector=fastcs_connector(prefix, self))
 
     async def upload_dynamic_pattern(self, slot: int, pixels: bytes) -> DynamicPattern:
-        """Store drive codes in one controller slot and return the publication receipt."""
+        """Store drive codes in a controller slot and return the receipt."""
         if type(slot) is not int or not 1 <= slot <= 5 or not isinstance(pixels, bytes):
             raise ValueError("a slot in 1..5 and immutable pixel bytes are required")
         if len(pixels) != await self.led_pixels.get_value():
             raise ValueError("expected one intensity byte per panel pixel")
         request_id = uuid4().hex
-        await self.led_array_request.set(json.dumps({
-            "action": "dynamic_map",
-            "value": {"id": request_id, "slot": slot, "pixels": list(pixels)},
-        }))
+        await self.led_array_request.set(
+            json.dumps(
+                {
+                    "action": "dynamic_map",
+                    "value": {"id": request_id, "slot": slot, "pixels": list(pixels)},
+                }
+            )
+        )
         result = json.loads(await self.dynamic_pattern_result.get_value())
         if (
             not isinstance(result, dict)
             or set(result) != {"id", "slot", "generation", "crc32", "sha256"}
             or result["id"] != request_id
-            or type(result["slot"]) is not int or result["slot"] != slot
+            or type(result["slot"]) is not int
+            or result["slot"] != slot
             or type(result["generation"]) is not int
             or not 1 <= result["generation"] <= 0xFFFFFFFF
-            or type(result["crc32"]) is not int or result["crc32"] != zlib.crc32(pixels)
+            or type(result["crc32"]) is not int
+            or result["crc32"] != zlib.crc32(pixels)
             or result["sha256"] != hashlib.sha256(pixels).hexdigest()
         ):
             raise ValueError("dynamic upload response mismatch")
-        return DynamicPattern(slot, result["generation"], result["crc32"], result["sha256"])
+        return DynamicPattern(
+            slot, result["generation"], result["crc32"], result["sha256"]
+        )
 
     async def connect(self, *args, **kwargs) -> None:
+        """Connect the Due signals and read its software capabilities."""
         await super().connect(*args, **kwargs)
         mock = kwargs.get("mock", args[0] if args else False)
         if not hasattr(self, "roll"):
@@ -114,26 +136,42 @@ class UnifiedEmmsh(StandardReadable):
                 axis = MMAxis()
                 if name == "zdt":
                     origin = 0.0
-                    if not mock and await self.zdt_software_enabled.get_value(cached=False):
+                    if not mock and await self.zdt_software_enabled.get_value(
+                        cached=False
+                    ):
                         try:
                             origin = await self.read_zdt_position()
                         except (RuntimeError, TimeoutError, ValueError, KeyError):
                             origin = float("nan")
                     self._zdt_position_um = origin
                     axis.position = soft_signal_rw(
-                        float, origin, units="µm", precision=2, setter=self._set_zdt,
-                        getter=lambda: self._zdt_position_um, poll_period=1,
+                        float,
+                        origin,
+                        units="µm",
+                        precision=2,
+                        setter=self._set_zdt,
+                        getter=lambda: self._zdt_position_um,
+                        poll_period=1,
                     )
                 else:
                     axis.position = soft_signal_rw(
-                        float, 0, units="deg", precision=2, getter=partial(self._rotary_position, name),
-                        setter=partial(self._set_rotary, name), poll_period=1,
+                        float,
+                        0,
+                        units="deg",
+                        precision=2,
+                        getter=partial(self._rotary_position, name),
+                        setter=partial(self._set_rotary, name),
+                        poll_period=1,
                     )
                     axis.travel_limits = soft_signal_rw(
-                        str, "", getter=partial(self._read_rotary_range, name),
+                        str,
+                        "",
+                        getter=partial(self._read_rotary_range, name),
                         setter=partial(self._write_rotary_range, name),
                     )
-                    axis.add_readables([axis.travel_limits], StandardReadableFormat.CONFIG_SIGNAL)
+                    axis.add_readables(
+                        [axis.travel_limits], StandardReadableFormat.CONFIG_SIGNAL
+                    )
                 axis.add_readables([axis.position])
                 setattr(self, name, axis)
         if not mock:
@@ -145,9 +183,15 @@ class UnifiedEmmsh(StandardReadable):
         stopped = False
 
         def publish_targets() -> None:
-            set_mock_value(self.commanded_steps, json.dumps({
-                "rotary_limits": limits, "steps": targets,
-            }))
+            set_mock_value(
+                self.commanded_steps,
+                json.dumps(
+                    {
+                        "rotary_limits": limits,
+                        "steps": targets,
+                    }
+                ),
+            )
 
         def set_target(steps: int, *, axis: str) -> None:
             if stopped:
@@ -172,6 +216,7 @@ class UnifiedEmmsh(StandardReadable):
         publish_targets()
         set_mock_value(self.rotary_enabled, True)
         callback_on_mock_put(self.stop_, stop)
+
         def enable(requested: bool) -> None:
             nonlocal stopped
             if requested:
@@ -179,13 +224,16 @@ class UnifiedEmmsh(StandardReadable):
                 set_mock_value(self.rotary_enabled, True)
 
         callback_on_mock_put(self.enable_rotary, enable)
+
         def configure_range(value: str) -> None:
             if not stopped:
                 raise RuntimeError("Stop Due motion before changing rotary limits")
             name, bounds = value.split("=")
             low, high = map(int, bounds.split(":"))
             if not -2047 <= low < high < 2048:
-                raise ValueError("Enter rotary limits as min:max within -2047 to 2047 counts")
+                raise ValueError(
+                    "Enter rotary limits as min:max within -2047 to 2047 counts"
+                )
             limits[name] = (low, high)
             publish_targets()
 
@@ -197,6 +245,7 @@ class UnifiedEmmsh(StandardReadable):
                 publish_targets()
 
         callback_on_mock_put(self.rotary_zero, zero_rotary)
+
         def jog(value: str) -> None:
             name, target = value.split("=")
             enable(True)
@@ -225,8 +274,10 @@ class UnifiedEmmsh(StandardReadable):
     async def _read_rotary_range(self, name):
         status = json.loads(await self.commanded_steps.get_value(cached=False))
         bounds = status["rotary_limits"].get(name)
-        return "" if bounds is None else ":".join(
-            f"{count * _DEGREES_PER_DUE_COUNT:.3f}" for count in bounds
+        return (
+            ""
+            if bounds is None
+            else ":".join(f"{count * _DEGREES_PER_DUE_COUNT:.3f}" for count in bounds)
         )
 
     async def _write_rotary_range(self, name, value):
@@ -234,7 +285,9 @@ class UnifiedEmmsh(StandardReadable):
             lower, upper = map(float, value.split(":"))
             if not math.isfinite(lower) or not math.isfinite(upper) or lower >= upper:
                 raise ValueError
-            low, high = (round(angle / _DEGREES_PER_DUE_COUNT) for angle in (lower, upper))
+            low, high = (
+                round(angle / _DEGREES_PER_DUE_COUNT) for angle in (lower, upper)
+            )
         except (ValueError, OverflowError) as error:
             raise ValueError("Enter rotary limits in degrees as min:max") from error
         await self.rotary_range.set(f"{name}={low}:{high}", timeout=5)
@@ -252,6 +305,7 @@ class UnifiedEmmsh(StandardReadable):
         return counts * _DEGREES_PER_DUE_COUNT
 
     async def read_zdt_position(self):
+        """Read the ZDT position in micrometres from the controller."""
         if getattr(self, "_mock_zdt", False):
             return self._zdt_position_um
         await self.zdt_status_request.set(0, timeout=5)
@@ -264,10 +318,14 @@ class UnifiedEmmsh(StandardReadable):
         return await self.move_zdt(target)
 
     async def read_zdt_um_per_tenth(self) -> float:
+        """Read the configured ZDT displacement per controller tenth of a degree."""
         lead = await self.zdt_controller_lead_um_per_rev.get_value()
         return (lead or LEGACY_ZDT_LEAD_UM_PER_REV) / TENTHS_PER_REV
 
-    async def move_zdt(self, target: float, *, window: tuple[int, int] | None = None) -> float:
+    async def move_zdt(
+        self, target: float, *, window: tuple[int, int] | None = None
+    ) -> float:
+        """Move to a ZDT target in micrometres within the supplied angular window."""
         if not math.isfinite(target):
             raise ValueError("ZDT target must be finite")
         um_per_tenth = await self.read_zdt_um_per_tenth()
@@ -284,7 +342,9 @@ class UnifiedEmmsh(StandardReadable):
             self._zdt_position_um = angle * um_per_tenth
             return self._zdt_position_um
         run_id = 1 + randbelow(2147483647)
-        request = dict(run_id=run_id, jog_target=angle, camera_ready=True, software=True)
+        request = dict(
+            run_id=run_id, jog_target=angle, camera_ready=True, software=True
+        )
         if window is not None:
             request["jog_window"] = list(window)
         await self.zdt_start.set(json.dumps(request), timeout=10)
@@ -301,4 +361,5 @@ class UnifiedEmmsh(StandardReadable):
         return self._zdt_position_um
 
     async def stop(self, success=False):
+        """Request a stop through the Due service."""
         await self.stop_.set(True, timeout=5)

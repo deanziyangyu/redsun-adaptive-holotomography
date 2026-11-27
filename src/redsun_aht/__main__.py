@@ -472,15 +472,23 @@ def main(argv: Sequence[str] | None = None) -> int:
 
                     if (
                         options.method not in (None, "tikhonov")
-                        or options.tile_size or options.roi or options.median_output
-                        or options.output_dtype == "uint16" or options.zero_policy != "error"
+                        or options.tile_size
+                        or options.roi
+                        or options.median_output
+                        or options.output_dtype == "uint16"
+                        or options.zero_policy != "error"
                     ):
                         raise ValueError(
-                            "qOBM uses Tikhonov and float32 output at the input TIFF ROI"
+                            "qOBM uses Tikhonov and float32 "
+                            "output at the input TIFF ROI"
                         )
                     reconstruct_qobm(
-                        options.sample, options.reference, options.config, options.output,
-                        backend=options.backend, gpu_id=options.gpu_id,
+                        options.sample,
+                        options.reference,
+                        options.config,
+                        options.output,
+                        backend=options.backend,
+                        gpu_id=options.gpu_id,
                     )
                 else:
                     from .dpct_tiff import reconstruct as reconstruct_dpct

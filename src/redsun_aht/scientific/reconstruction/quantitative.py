@@ -139,6 +139,7 @@ class DpcPlaneConfig:
     tv_iter: int = 20
 
     def __post_init__(self) -> None:
+        """Validate the optical geometry and selected phase regularization."""
         positive = (
             self.wavelength_um,
             self.numerical_aperture,

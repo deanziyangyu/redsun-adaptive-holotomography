@@ -237,9 +237,7 @@ async def test_live_properties_use_same_writer_and_leave_shutter_safe() -> None:
     ]
     assert aotf.snapshot()["properties"]["Port"] == "TEST"
     assert set(aotf.snapshot()["writable_properties"]) == {*values, "State"}
-    await io.writer_command(
-        json.dumps({**command, "properties": {"State": 1}})
-    )
+    await io.writer_command(json.dumps({**command, "properties": {"State": 1}}))
     with pytest.raises(ValueError, match="Set all_off"):
         await io.writer_command(json.dumps({**command, "properties": {"Channel": 2}}))
     with pytest.raises(ValueError, match="read-only"):
@@ -332,9 +330,9 @@ async def test_cancelled_profile_blanks_after_inflight_io_and_revokes_writer():
     aotf.initialize()
     io = AAAOTFController(aotf, persistent=True).profile_io
     await io.writer_command('{"action":"claim","token":"writer"}')
-    request = asyncio.create_task(io.writer_command(
-        '{"action":"profile","token":"writer","profile":"488_full"}'
-    ))
+    request = asyncio.create_task(
+        io.writer_command('{"action":"profile","token":"writer","profile":"488_full"}')
+    )
     try:
         assert await asyncio.to_thread(entered.wait, 3)
         request.cancel()

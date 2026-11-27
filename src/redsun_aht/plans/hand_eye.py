@@ -4,7 +4,6 @@ import math
 from collections.abc import Iterator, Mapping
 from dataclasses import dataclass
 
-
 HAND_EYE_AXES = {
     "arh": ("x", "y", "z", "roll", "pitch", "yaw"),
     "holospim": ("x", "y", "z", "roll"),
@@ -12,7 +11,8 @@ HAND_EYE_AXES = {
 
 
 def signed_offsets(
-    instrument: str, steps: Mapping[str, float],
+    instrument: str,
+    steps: Mapping[str, float],
 ) -> Iterator[tuple[str | None, float]]:
     """Yield the anchor and signed offsets in instrument order.
 
@@ -21,7 +21,9 @@ def signed_offsets(
     """
     axes = HAND_EYE_AXES[instrument]
     if not steps or steps.keys() - set(axes):
-        raise ValueError(f"Select supported {instrument} calibration axes: {', '.join(axes)}")
+        raise ValueError(
+            f"Select supported {instrument} calibration axes: {', '.join(axes)}"
+        )
     for step in steps.values():
         if not math.isfinite(step) or step <= 0:
             raise ValueError("Calibration steps must be positive and finite")
@@ -33,9 +35,10 @@ def signed_offsets(
 
 
 def calibration_waypoints(
-    instrument: str, steps: Mapping[str, float],
+    instrument: str,
+    steps: Mapping[str, float],
 ) -> tuple[tuple[float, ...], ...]:
-    """Return relative poses in instrument axis order, with an anchor after each move."""
+    """Return relative poses and an anchor after each move."""
     axes = HAND_EYE_AXES[instrument]
     anchor = (0.0,) * len(axes)
     path = [anchor]
@@ -48,6 +51,8 @@ def calibration_waypoints(
 
 @dataclass(frozen=True)
 class FocusPath:
+    """Hold focus calibration waypoints and their anchor indices."""
+
     waypoints: tuple[tuple[float, ...], ...]
     captures: tuple[int, ...]
     frames: tuple[tuple[str, str, int], ...]
@@ -73,10 +78,12 @@ def prismatic_focus_path(steps: Mapping[str, float], planes: int) -> FocusPath:
     if "y" in steps:
         sites.extend((("y-", "fit", 0.0, -steps["y"]), ("y+", "fit", 0.0, steps["y"])))
     if "x" in steps and "y" in steps:
-        sites.extend((
-            ("xy--", "validation", -steps["x"], -steps["y"]),
-            ("xy++", "validation", steps["x"], steps["y"]),
-        ))
+        sites.extend(
+            (
+                ("xy--", "validation", -steps["x"], -steps["y"]),
+                ("xy++", "validation", steps["x"], steps["y"]),
+            )
+        )
 
     waypoints = [(0.0,) * 6]
     captures = [0]

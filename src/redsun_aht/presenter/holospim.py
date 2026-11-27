@@ -98,25 +98,38 @@ class HolospimPresenter:
         yield from bps.abs_set(mcu.illumination, "00", wait=True)
 
     def laser_settings(
-        self, laser: AttachedAAAOTF, channel: int, frequency_mhz: float,
-        maximum_intensity: int, power_percent: float,
+        self,
+        laser: AttachedAAAOTF,
+        channel: int,
+        frequency_mhz: float,
+        maximum_intensity: int,
+        power_percent: float,
     ) -> MsgGenerator[None]:
         """Close all slots and edit RF settings through the leased service."""
         if (
-            type(channel) is not int or not 1 <= channel <= 8
-            or type(maximum_intensity) is not int or not 0 <= maximum_intensity <= 2200
-            or not math.isfinite(frequency_mhz) or not 50 <= frequency_mhz <= 200
-            or not math.isfinite(power_percent) or not 0 <= power_percent <= 100
+            type(channel) is not int
+            or not 1 <= channel <= 8
+            or type(maximum_intensity) is not int
+            or not 0 <= maximum_intensity <= 2200
+            or not math.isfinite(frequency_mhz)
+            or not 50 <= frequency_mhz <= 200
+            or not math.isfinite(power_percent)
+            or not 0 <= power_percent <= 100
         ):
             raise ValueError("AOTF settings exceed the adapter ranges")
 
         def apply() -> MsgGenerator[None]:
             yield from bps.abs_set(laser, "all_off", wait=True)
-            yield from bps.abs_set(laser, {
-                "Channel": channel, "Frequency (MHz)": frequency_mhz,
-                "Maximum intensity (dB)": maximum_intensity,
-                "Power (% of max)": power_percent,
-            }, wait=True)
+            yield from bps.abs_set(
+                laser,
+                {
+                    "Channel": channel,
+                    "Frequency (MHz)": frequency_mhz,
+                    "Maximum intensity (dB)": maximum_intensity,
+                    "Power (% of max)": power_percent,
+                },
+                wait=True,
+            )
 
         yield from lock_wrapper(apply(), laser)
 
@@ -134,26 +147,35 @@ class HolospimPresenter:
 
         def switch_wavelength() -> MsgGenerator[None]:
             yield from bps.abs_set(laser, "all_off", wait=True)
-            yield from bps.abs_set(laser, {
-                "Channel": 1,
-                "Frequency (MHz)": frequency,
-                "Maximum intensity (dB)": intensity,
-                "Power (% of max)": 100,
-                "State": 1,
-            }, wait=True)
+            yield from bps.abs_set(
+                laser,
+                {
+                    "Channel": 1,
+                    "Frequency (MHz)": frequency,
+                    "Maximum intensity (dB)": intensity,
+                    "Power (% of max)": 100,
+                    "State": 1,
+                },
+                wait=True,
+            )
 
         yield from lock_wrapper(switch_wavelength(), laser)
 
     def x28_readback(self, mcu: PvaUnifiedMcu) -> MsgGenerator[None]:
         """Record controller-reported X28 position, speed and drive flags."""
         state = yield from _bounded_call(
-            mcu.read_state, timeout_s=5, what="read X28 controller state",
+            mcu.read_state,
+            timeout_s=5,
+            what="read X28 controller state",
         )
         logger.info(
             "X28 controller position %.1f°, target %.1f°, speed %.1f RPM, "
             "home flags 0x%02x, motor flags 0x%02x",
-            state.position_tenths / 10, state.target_tenths / 10,
-            state.speed_tenths_rpm / 10, state.home_flags, state.motor_flags,
+            state.position_tenths / 10,
+            state.target_tenths / 10,
+            state.speed_tenths_rpm / 10,
+            state.home_flags,
+            state.motor_flags,
         )
         yield from bps.open_run(md={"plan_name": "holospim_x28_readback"})
         point = _PointRecord()
@@ -485,31 +507,37 @@ class HolospimPresenter:
         async def verify_camera() -> None:
             await require_idle_camera(camera)
             expected = {
-                "TriggerMode": "On", "TriggerSelector": "FrameStart",
-                "TriggerSource": "Line0", "TriggerActivation": "FallingEdge",
+                "TriggerMode": "On",
+                "TriggerSelector": "FrameStart",
+                "TriggerSource": "Line0",
+                "TriggerActivation": "FallingEdge",
             }
             for name, value in expected.items():
                 signal = camera.properties.get(name)
                 if signal is None or await signal.get_value(cached=False) != value:
                     raise RuntimeError(f"FLIR must report {name}={value}")
 
-        @bpp.run_decorator(md={
-            "plan_name": "holospim_x28_triggered_stack",
-            "camera": camera.name,
-            "store_uri": uri,
-            "first_tenths": first_tenths,
-            "step_tenths": step_tenths,
-            "planes": planes,
-            "led_color": color,
-            "led_pattern": pattern,
-            "frames_per_plane": frames_per_plane,
-            "interval_ms": interval_ms,
-            "association_quality": "count_matched_host_order_inferred",
-        })
+        @bpp.run_decorator(
+            md={
+                "plan_name": "holospim_x28_triggered_stack",
+                "camera": camera.name,
+                "store_uri": uri,
+                "first_tenths": first_tenths,
+                "step_tenths": step_tenths,
+                "planes": planes,
+                "led_color": color,
+                "led_pattern": pattern,
+                "frames_per_plane": frames_per_plane,
+                "interval_ms": interval_ms,
+                "association_quality": "count_matched_host_order_inferred",
+            }
+        )
         def run() -> MsgGenerator[None]:
             yield from bps.clear_checkpoint()
             yield from _bounded_call(
-                verify_camera, timeout_s=10, what="verify FLIR Line0",
+                verify_camera,
+                timeout_s=10,
+                what="verify FLIR Line0",
             )
             failed = False
             reserved = False
@@ -518,25 +546,40 @@ class HolospimPresenter:
                 yield from _bounded_call(mcu.reserve, timeout_s=5, what="reserve MCU")
                 reserved = True
                 (run_id,) = yield from _bounded_call(
-                    lambda: mcu.allocate_run_ids(1), timeout_s=5,
+                    lambda: mcu.allocate_run_ids(1),
+                    timeout_s=5,
                     what="allocate run ID",
                 )
                 yield from _bounded_call(
                     lambda: mcu.set_reserved_illumination(color_command),
-                    timeout_s=5, what="set LED color",
+                    timeout_s=5,
+                    what="set LED color",
                 )
                 definition = AngularStack(
-                    run_id, first_tenths, step_tenths, planes, lower, upper,
+                    run_id,
+                    first_tenths,
+                    step_tenths,
+                    planes,
+                    lower,
+                    upper,
                 )
                 result = yield from _bounded_call(
                     lambda: acquire_pva_automatic_stack(
-                        mcu, camera, definition, frames_per_plane, 1 << (pattern - 1),
-                        interval_ms, uri,
-                        resources_exclusive=True, external_trigger_configured=True,
-                        continuous_capture_configured=True, illumination_ready=True,
+                        mcu,
+                        camera,
+                        definition,
+                        frames_per_plane,
+                        1 << (pattern - 1),
+                        interval_ms,
+                        uri,
+                        resources_exclusive=True,
+                        external_trigger_configured=True,
+                        continuous_capture_configured=True,
+                        illumination_ready=True,
                         timeout_s=timeout_s,
                     ),
-                    timeout_s=timeout_s + 15, what="X28 triggered stack",
+                    timeout_s=timeout_s + 15,
+                    what="X28 triggered stack",
                 )
                 record = _PointRecord()
                 record.values = {

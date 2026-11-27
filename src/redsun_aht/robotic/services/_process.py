@@ -7,6 +7,7 @@ from the session that launched it, through `redsun.services`.
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import faulthandler
 from typing import TYPE_CHECKING, Any, Final
 
@@ -97,8 +98,6 @@ def run(serving: Coroutine[Any, Any, None]) -> int:
     Ctrl+C, the way a service run on its own is stopped, counts as a clean
     stop: `asyncio.run` has cancelled and awaited *serving* before it raises.
     """
-    try:
+    with contextlib.suppress(KeyboardInterrupt):
         asyncio.run(serving)
-    except KeyboardInterrupt:
-        pass
     return 0

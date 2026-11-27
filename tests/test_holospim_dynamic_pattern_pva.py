@@ -148,6 +148,7 @@ async def test_desktop_dynamic_recipe_cleans_up_and_stores_ordered_receipts(
     suffix = uuid4().hex[:10].upper()
     mp, cp = "DP" + suffix, "DC" + suffix
     port = PatternPort()
+
     class RecipeCamera(InternalTriggerCameraCore):
         def snap(self):
             if fail_snap and self.snapped == 1:

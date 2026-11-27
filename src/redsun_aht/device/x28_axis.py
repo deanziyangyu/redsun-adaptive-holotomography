@@ -54,8 +54,10 @@ class X28Axis(StandardReadable, StandardMovable[float]):
     ) -> None:
         low, high = bounds
         if (
-            not math.isfinite(um_per_turn) or um_per_turn == 0
-            or type(low) is not int or type(high) is not int
+            not math.isfinite(um_per_turn)
+            or um_per_turn == 0
+            or type(low) is not int
+            or type(high) is not int
             or not -3600 <= low < high <= 3600
         ):
             raise ValueError("X28 requires a signed scale and valid angular limits")

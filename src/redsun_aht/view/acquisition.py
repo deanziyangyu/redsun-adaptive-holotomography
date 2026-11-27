@@ -167,7 +167,9 @@ class AcquisitionView(_BuiltinAcquisitionView):
         self._phase_mode.addItem("qOBM", "qobm")
         self._phase_mode.setToolTip("Switch after the current four-shot cycle")
         self._phase_mode.activated.connect(
-            lambda _index: self.sig_phase_mode_requested.emit(self._phase_mode.currentData())
+            lambda _index: self.sig_phase_mode_requested.emit(
+                self._phase_mode.currentData()
+            )
         )
         self.phase_mode_changed.connect(self._show_phase_mode)
         phase_layout.addRow("Mode", self._phase_mode)

@@ -393,6 +393,7 @@ class MMCamera(StandardDetector, Loggable):
         )
 
     async def connect(self, *args, **kwargs) -> None:
+        """Connect camera signals and normalize mock readbacks for tests."""
         await super().connect(*args, **kwargs)
         if not kwargs.get("mock", args[0] if args else False):
             return

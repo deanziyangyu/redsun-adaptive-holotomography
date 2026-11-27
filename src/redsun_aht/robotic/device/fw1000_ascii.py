@@ -15,9 +15,17 @@ from .asi._client import EOT
 class WheelSerial(Protocol):
     """An exclusively owned serial connection with finite read/write timeouts."""
 
-    def write(self, data: bytes) -> int: ...
-    def read(self, size: int) -> bytes: ...
-    def read_until(self, expected: bytes, size: int) -> bytes: ...
+    def write(self, data: bytes) -> int:
+        """Write bytes to the filter wheel transport."""
+        ...
+
+    def read(self, size: int) -> bytes:
+        """Read the requested bytes from the wheel transport."""
+        ...
+
+    def read_until(self, expected: bytes, size: int) -> bytes:
+        """Read from the transport through the requested delimiter."""
+        ...
 
 
 class FW1000ProtocolError(RuntimeError):
@@ -31,9 +39,7 @@ class FW1000ASCII:
     already be homed and use prompt-enabled output. The caller owns the port.
     """
 
-    def __init__(
-        self, serial: WheelSerial, *, wheel: int = 0, slots: int = 8
-    ) -> None:
+    def __init__(self, serial: WheelSerial, *, wheel: int = 0, slots: int = 8) -> None:
         if type(wheel) is not int or wheel not in (0, 1):
             raise ValueError("wheel must be 0 or 1")
         if type(slots) is not int or slots not in (6, 8):
@@ -56,7 +62,9 @@ class FW1000ASCII:
         if match is None or match[2] != str(self._wheel).encode("ascii"):
             raise FW1000ProtocolError(f"Unexpected wheel prompt: {reply!r}")
         payload = match[1].strip()
-        if re.search(rb"\b(?:ERR(?:OR)?|INVALID|UNKNOWN|NOT RESPONDING)\b", payload, re.I):
+        if re.search(
+            rb"\b(?:ERR(?:OR)?|INVALID|UNKNOWN|NOT RESPONDING)\b", payload, re.I
+        ):
             raise FW1000ProtocolError(f"{command!r} rejected: {payload!r}")
         return payload
 
@@ -66,7 +74,9 @@ class FW1000ASCII:
         if not reply:
             raise TimeoutError("No FW1000 busy response")
         if reply not in (b"0", b"1", b"2", b"3"):
-            raise FW1000ProtocolError(f"FW1000 busy fault or malformed response: {reply!r}")
+            raise FW1000ProtocolError(
+                f"FW1000 busy fault or malformed response: {reply!r}"
+            )
         return int(reply)
 
     def busy(self) -> bool:
@@ -85,7 +95,9 @@ class FW1000ASCII:
                 raise FW1000ProtocolError("Wheel must be idle before a move")
             wheel = str(self._wheel).encode("ascii")
             if self._command(b"FW " + wheel) != wheel:
-                raise FW1000ProtocolError("Controller did not acknowledge wheel selection")
+                raise FW1000ProtocolError(
+                    "Controller did not acknowledge wheel selection"
+                )
             self._command(f"MP {position}".encode("ascii"))
             deadline = monotonic() + settle_timeout
             while self._status():
@@ -98,7 +110,9 @@ class FW1000ASCII:
 class LX4000Serial(Protocol):
     """The shared LX4000 serial session after its ETX handshake."""
 
-    async def exchange(self, request: bytes, *, terminator: bytes) -> bytes: ...
+    async def exchange(self, request: bytes, *, terminator: bytes) -> bytes:
+        """Send an LX4000 command and read its reply."""
+        ...
 
 
 class LX4000FilterWheel:
@@ -145,7 +159,9 @@ class LX4000FilterWheel:
                 raise FW1000ProtocolError("LX4000 did not acknowledge wheel selection")
             slot = str(position).encode("ascii")
             if await self._query(b"MP " + slot) != slot:
-                raise FW1000ProtocolError("LX4000 did not acknowledge the requested slot")
+                raise FW1000ProtocolError(
+                    "LX4000 did not acknowledge the requested slot"
+                )
             async with asyncio.timeout(settle_timeout):
                 while await self._busy():
                     await asyncio.sleep(0.02)

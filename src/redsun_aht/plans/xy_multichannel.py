@@ -23,11 +23,16 @@ def xy_tile_offsets(columns, rows, pitch_um):
     if any(type(count) is not int or not 1 <= count <= 9 for count in (columns, rows)):
         raise ValueError("Columns and rows must each be integers from 1 to 9")
     if not math.isfinite(pitch_um) or not 25 <= pitch_um <= 350:
-        raise ValueError("Tile pitch must be 25–350 µm")
+        raise ValueError("Tile pitch must be 25\u2013350 µm")
     if (max(columns, rows) - 1) * pitch_um / 2 > 850:
         raise ValueError("Grid radius exceeds 850 µm")
     return tuple(
-        (col, row, (col - (columns - 1) / 2) * pitch_um, (row - (rows - 1) / 2) * pitch_um)
+        (
+            col,
+            row,
+            (col - (columns - 1) / 2) * pitch_um,
+            (row - (rows - 1) / 2) * pitch_um,
+        )
         for row in range(rows)
         for col in (range(columns - 1, -1, -1) if row % 2 else range(columns))
     )
@@ -87,10 +92,12 @@ def segment_fluorescence(pixels, margin_dn, min_area_px=1600):
         if area_px < min_area_px:
             continue
         accepted[index] = True
-        components.append({
-            "area_px": area_px,
-            "bounds_xywh_px": [x * scale_x, y * scale_y, w * scale_x, h * scale_y],
-        })
+        components.append(
+            {
+                "area_px": area_px,
+                "bounds_xywh_px": [x * scale_x, y * scale_y, w * scale_x, h * scale_y],
+            }
+        )
     components.sort(key=lambda component: component["area_px"], reverse=True)
     mask = accepted[labels]
     area = int(np.count_nonzero(valid))
@@ -99,7 +106,8 @@ def segment_fluorescence(pixels, margin_dn, min_area_px=1600):
         "threshold_dn": background + margin_dn,
         "foreground_fraction": float(np.count_nonzero(mask) / area) if area else 0.0,
         "largest_component_fraction": components[0]["area_px"] / (area * area_scale)
-        if components and area else 0.0,
+        if components and area
+        else 0.0,
         "components": components,
     }
     return mask, metrics
@@ -120,32 +128,56 @@ def summarize_extent_strips(observations, direction):
             strips.setdefault(row["grid"][axis], []).append(row)
     summary = []
     for strip, rows in sorted(strips.items()):
-        scores = [row["fluorescence_metric"]["largest_component_fraction"]
-                  for row in rows if "fluorescence_metric" in row]
-        summary.append({
-            "strip": strip,
-            "stage_position_um": float(np.median([row["after_xyz_um"][axis] for row in rows])),
-            "fluorescence_tiles": len(scores),
-            "fluorescence_tiles_expected": len(rows),
-            "median_largest_component_fraction": float(np.median(scores)) if scores else None,
-            "max_largest_component_fraction": max(scores, default=None),
-        })
+        scores = [
+            row["fluorescence_metric"]["largest_component_fraction"]
+            for row in rows
+            if "fluorescence_metric" in row
+        ]
+        summary.append(
+            {
+                "strip": strip,
+                "stage_position_um": float(
+                    np.median([row["after_xyz_um"][axis] for row in rows])
+                ),
+                "fluorescence_tiles": len(scores),
+                "fluorescence_tiles_expected": len(rows),
+                "median_largest_component_fraction": float(np.median(scores))
+                if scores
+                else None,
+                "max_largest_component_fraction": max(scores, default=None),
+            }
+        )
     return summary
 
 
 def acquire_xy_multichannel(
-    presenter, stage, camera, mcu, light, wheel, offsets, *,
-    intensity_pct, filter_slots, settle_s, extent_search=None, reviewed_xy_limits=None,
+    presenter,
+    stage,
+    camera,
+    mcu,
+    light,
+    wheel,
+    offsets,
+    *,
+    intensity_pct,
+    filter_slots,
+    settle_s,
+    extent_search=None,
+    reviewed_xy_limits=None,
     slar_scout_path="",
 ):
     """Acquire both channels at each settled focus-preserving XY position."""
     axes = [stage.axis[axis] for axis in "xyz"]
 
     async def read_positions():
-        return tuple([float(await axis.position.get_value(cached=False)) for axis in axes])
+        return tuple(
+            [float(await axis.position.get_value(cached=False)) for axis in axes]
+        )
 
     def position():
-        xyz = yield from _bounded_call(read_positions, timeout_s=5, what="read encoded XYZ")
+        xyz = yield from _bounded_call(
+            read_positions, timeout_s=5, what="read encoded XYZ"
+        )
         if not all(map(math.isfinite, xyz)):
             raise RuntimeError("LX4000 returned a non-finite encoder position")
         return xyz
@@ -153,14 +185,18 @@ def acquire_xy_multichannel(
     def select_slot(slot):
         if (yield from bps.rd(wheel.last_slot)) != slot:
             yield from presenter.wheel_slot(wheel, slot)
-        if (yield from bps.rd(wheel.last_slot)) != slot or (yield from bps.rd(wheel.busy)):
+        if (yield from bps.rd(wheel.last_slot)) != slot or (
+            yield from bps.rd(wheel.busy)
+        ):
             raise RuntimeError(f"FW1000 slot {slot} was not acknowledged idle")
 
     if extent_search is not None:
         try:
             import cv2  # noqa: F401
         except ImportError as error:
-            raise RuntimeError("Sample extent segmentation requires the camera-webcam extra") from error
+            raise RuntimeError(
+                "Sample extent segmentation requires the camera-webcam extra"
+            ) from error
 
     yield from presenter._require_idle_camera(camera)
     origin = yield from position()
@@ -175,25 +211,46 @@ def acquire_xy_multichannel(
         targets = [origin[i], *(origin[i] + tile[2 + i] for tile in offsets)]
         if not (math.isfinite(lo) and math.isfinite(hi) and lo < hi):
             raise ValueError(f"Invalid {axis.upper()} travel interval")
-        if not math.isfinite(backlash) or backlash < 0 or (
-            min(targets) - backlash < lo or max(targets) + backlash > hi
+        if (
+            not math.isfinite(backlash)
+            or backlash < 0
+            or (min(targets) - backlash < lo or max(targets) + backlash > hi)
         ):
-            raise ValueError(f"{axis.upper()} grid and backlash allowance exceed configured travel limits")
+            raise ValueError(
+                f"{axis.upper()} grid and backlash "
+                "allowance exceed configured travel limits"
+            )
 
     capture_id = uuid4().hex
     uri = camera.dpct_store_uri(f"xy-mda-{capture_id}")
-    mode = "arh_xy_multichannel" if extent_search is None else "arh_sample_extent_search"
+    mode = (
+        "arh_xy_multichannel" if extent_search is None else "arh_sample_extent_search"
+    )
     title = "Paired XY mosaic" if extent_search is None else "Sample extent search"
     run = RunIdentity(capture_id, mode, title, 1)
     sidecar = local_store_path(uri) / "xy_multichannel.json"
     metadata = dict(
-        mode=mode, store_uri=uri, capture_id=capture_id, origin_xyz_um=origin,
-        exposure_ms=float((yield from bps.rd(camera.exposure))), roi=str((yield from bps.rd(camera.roi))),
+        mode=mode,
+        store_uri=uri,
+        capture_id=capture_id,
+        origin_xyz_um=origin,
+        exposure_ms=float((yield from bps.rd(camera.exposure))),
+        roi=str((yield from bps.rd(camera.roi))),
         channels=[
-            {"key": CHANNELS[0], "excitation": "470_cyan", "filter": "518BP32",
-             "filter_slot": filter_slots[0], "excitation_pct": intensity_pct},
-            {"key": CHANNELS[1], "illumination": "center_led", "led_pattern": 5,
-             "filter": "open", "filter_slot": filter_slots[1]},
+            {
+                "key": CHANNELS[0],
+                "excitation": "470_cyan",
+                "filter": "518BP32",
+                "filter_slot": filter_slots[0],
+                "excitation_pct": intensity_pct,
+            },
+            {
+                "key": CHANNELS[1],
+                "illumination": "center_led",
+                "led_pattern": 5,
+                "filter": "open",
+                "filter_slot": filter_slots[1],
+            },
         ],
         grid_offsets_um=offsets,
     )
@@ -215,17 +272,24 @@ def acquire_xy_multichannel(
         if extent_search is None:
             raise ValueError("A SLAR scout is only supported for sample extent search")
         zdt = yield from _bounded_call(
-            mcu.read_zdt_position, timeout_s=6, what="verify extent scout focus",
+            mcu.read_zdt_position,
+            timeout_s=6,
+            what="verify extent scout focus",
         )
         rotary = json.loads((yield from bps.rd(mcu.commanded_steps)))["steps"]
         selection = select_extent_tiles(
-            offsets, origin, extent_search["direction"], slar_scout_path, zdt,
+            offsets,
+            origin,
+            extent_search["direction"],
+            slar_scout_path,
+            zdt,
             roi=metadata["roi"],
             rotary_steps=tuple(rotary[axis] for axis in ("roll", "pitch", "yaw")),
         )
         metadata["tile_selection"] = selection
         indexed_offsets = [
-            item for item, decision in zip(indexed_offsets, selection["tiles"], strict=True)
+            item
+            for item, decision in zip(indexed_offsets, selection["tiles"], strict=True)
             if decision["selected"]
         ]
     observations = []
@@ -245,15 +309,19 @@ def acquire_xy_multichannel(
             commanded[i] = target
             yield from bps.abs_set(axes[i], target, wait=True, timeout=30)
             actual = yield from position()
-            if (max(abs(actual[k] - commanded[k]) for k in (0, 1)) > 0.8
-                    or abs(actual[2] - origin[2]) > 0.3):
+            if (
+                max(abs(actual[k] - commanded[k]) for k in (0, 1)) > 0.8
+                or abs(actual[2] - origin[2]) > 0.3
+            ):
                 raise RuntimeError(f"LX4000 landed at {actual}, expected {commanded}")
         yield from bps.sleep(settle_s)
 
     def acquire(index, col, row, channel, target):
         before = yield from position()
-        if (max(abs(before[i] - target[i]) for i in (0, 1)) > 0.8
-                or abs(before[2] - origin[2]) > 0.3):
+        if (
+            max(abs(before[i] - target[i]) for i in (0, 1)) > 0.8
+            or abs(before[2] - origin[2]) > 0.3
+        ):
             raise RuntimeError(f"Bad encoder position before tile {index}: {before}")
         failure = None
         try:
@@ -262,16 +330,25 @@ def acquire_xy_multichannel(
             failure = str(error)
         after = yield from position()
         if max(abs(a - b) for a, b in zip(before, after, strict=True)) > 0.4:
-            raise RuntimeError(f"LX4000 changed position during tile {index}, channel {channel}")
+            raise RuntimeError(
+                f"LX4000 changed position during tile {index}, channel {channel}"
+            )
         row_data = {
             "index": {"p": index, "c": CHANNELS.index(channel)},
-            "grid": [col, row], "channel": channel, "target_xyz_um": target,
-            "before_xyz_um": before, "after_xyz_um": after,
+            "grid": [col, row],
+            "channel": channel,
+            "target_xyz_um": target,
+            "before_xyz_um": before,
+            "after_xyz_um": after,
         }
         if failure is None:
             if channel not in stores:
                 stores[channel] = RunFrameStore(
-                    uri, channel, pixels, planned_frames=len(indexed_offsets), run=run,
+                    uri,
+                    channel,
+                    pixels,
+                    planned_frames=len(indexed_offsets),
+                    run=run,
                     detector_id=camera.name,
                 )
             row_data["frame_index"] = stores[channel].append(
@@ -280,8 +357,9 @@ def acquire_xy_multichannel(
             row_data["frame_count"] = count
             if extent_search is not None and channel == CHANNELS[0]:
                 row_data["fluorescence_metric"] = fluorescence_extent_metric(
-                    pixels, extent_search["fluorescence_margin_dn"],
-                    extent_search["fluorescence_min_area_px"]
+                    pixels,
+                    extent_search["fluorescence_margin_dn"],
+                    extent_search["fluorescence_min_area_px"],
                 )
             presenter._publish_preview(camera.buffer.name, pixels)
         else:
@@ -303,9 +381,13 @@ def acquire_xy_multichannel(
             yield from presenter.channel(light, "470_cyan")
             yield from presenter.spectra_intensity(light, intensity_pct)
             if (yield from bps.rd(light.intensity)) != intensity_pct:
-                raise RuntimeError("Spectra intensity readback differs from the requested percentage")
+                raise RuntimeError(
+                    "Spectra intensity readback differs from the requested percentage"
+                )
             receipt["rotary_before"] = str((yield from bps.rd(mcu.commanded_steps)))
-            receipt["rotary_enabled_before"] = bool((yield from bps.rd(mcu.rotary_enabled)))
+            receipt["rotary_enabled_before"] = bool(
+                (yield from bps.rd(mcu.rotary_enabled))
+            )
             for index, (col, row, dx, dy) in indexed_offsets:
                 target = (origin[0] + dx, origin[1] + dy, origin[2])
                 yield from move(*target[:2])
@@ -316,7 +398,9 @@ def acquire_xy_multichannel(
                 finally:
                     yield from presenter.shutter(light, False)
                 yield from select_slot(filter_slots[1])
-                yield from presenter.led_array(mcu, json.dumps({"action": "pattern", "value": 5}))
+                yield from presenter.led_array(
+                    mcu, json.dumps({"action": "pattern", "value": 5})
+                )
                 try:
                     yield from acquire(index, col, row, CHANNELS[1], target)
                 finally:
@@ -324,16 +408,22 @@ def acquire_xy_multichannel(
             yield from move(*origin[:2])
             returned = yield from position()
             receipt["returned_xyz_um"] = returned
-            receipt["return_error_um"] = [a - b for a, b in zip(returned, origin, strict=True)]
+            receipt["return_error_um"] = [
+                a - b for a, b in zip(returned, origin, strict=True)
+            ]
             if extent_search is not None:
                 receipt["strip_fluorescence_summary"] = summarize_extent_strips(
                     observations, extent_search["direction"]
                 )
             receipt["rotary_after"] = str((yield from bps.rd(mcu.commanded_steps)))
-            receipt["rotary_enabled_after"] = bool((yield from bps.rd(mcu.rotary_enabled)))
+            receipt["rotary_enabled_after"] = bool(
+                (yield from bps.rd(mcu.rotary_enabled))
+            )
             save()
-            if (receipt["rotary_after"] != receipt["rotary_before"]
-                    or receipt["rotary_enabled_after"] != receipt["rotary_enabled_before"]):
+            if (
+                receipt["rotary_after"] != receipt["rotary_before"]
+                or receipt["rotary_enabled_after"] != receipt["rotary_enabled_before"]
+            ):
                 raise RuntimeError("Rotary readback changed during the XY mosaic")
             if any("image_error" in row for row in observations):
                 raise RuntimeError(f"XY mosaic contains missing images. See {sidecar}")

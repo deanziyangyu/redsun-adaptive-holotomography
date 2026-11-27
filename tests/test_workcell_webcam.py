@@ -11,6 +11,7 @@ from unittest.mock import patch
 import numpy as np
 from redsun import Session
 from redsun.aio import run_coro
+
 from redsun_aht.configurations.arh_pva import arh_direct_pva
 from redsun_aht.robotic.services.workcell_webcam import WorkcellWebcamController
 
@@ -37,7 +38,9 @@ class TestWorkcellWebcam(unittest.TestCase):
         with TemporaryDirectory() as directory:
             path = Path(directory)
             source = path / "input.avi"
-            writer = cv2.VideoWriter(str(source), cv2.VideoWriter_fourcc(*"MJPG"), 5, (64, 48))
+            writer = cv2.VideoWriter(
+                str(source), cv2.VideoWriter_fourcc(*"MJPG"), 5, (64, 48)
+            )
             try:
                 self.assertTrue(writer.isOpened())
                 for index in range(20):
@@ -47,13 +50,22 @@ class TestWorkcellWebcam(unittest.TestCase):
 
             plugin = {"plugin_name": "redsun-aht", "plugin_id": "workcell-webcam"}
             config = {
-                "session": "webcam-rehearsal", "mock": False, "strict": True,
+                "session": "webcam-rehearsal",
+                "mock": False,
+                "strict": True,
                 "storage": {"base_dir": str(path)},
-                "services": {"webcam_service": {
-                    **plugin, "prefix": "ARH-WEBCAM:",
-                    "args": {"replay-file": str(source), "output-dir": str(path / "recordings"),
-                             "fps": 5, "duration": 3},
-                }},
+                "services": {
+                    "webcam_service": {
+                        **plugin,
+                        "prefix": "ARH-WEBCAM:",
+                        "args": {
+                            "replay-file": str(source),
+                            "output-dir": str(path / "recordings"),
+                            "fps": 5,
+                            "duration": 3,
+                        },
+                    }
+                },
                 "devices": {"webcam": {**plugin, "service": "webcam_service"}},
             }
 
@@ -70,7 +82,12 @@ class TestWorkcellWebcam(unittest.TestCase):
                     while not list((path / "recordings").glob("*.partial.avi")):
                         await asyncio.sleep(0.05)
                 await device.finish.set(True)
-                return still, second_still, complete, await wait_for_state(device, "complete")
+                return (
+                    still,
+                    second_still,
+                    complete,
+                    await wait_for_state(device, "complete"),
+                )
 
             with arh_direct_pva():
                 session = Session.from_config(config)
@@ -115,10 +132,12 @@ class TestWebcamWorkerCleanup(unittest.IsolatedAsyncioTestCase):
             async def blocked_worker(*args, **kwargs):
                 partial = Path(args[6]).with_suffix(".partial.avi")
                 child = await spawn(
-                    sys.executable, "-c",
+                    sys.executable,
+                    "-c",
                     "from pathlib import Path; import sys, time; "
                     "Path(sys.argv[1]).touch(); time.sleep(30)",
-                    str(partial), **kwargs,
+                    str(partial),
+                    **kwargs,
                 )
                 processes.append(child)
                 return child
@@ -135,6 +154,8 @@ class TestWebcamWorkerCleanup(unittest.IsolatedAsyncioTestCase):
                     await asyncio.wait_for(controller.stop_recording(), 5)
                     self.assertIsNotNone(processes[0].returncode)
                     self.assertEqual(list(path.iterdir()), [])
-                    self.assertEqual(json.loads(controller.status.get())["state"], "error")
+                    self.assertEqual(
+                        json.loads(controller.status.get())["state"], "error"
+                    )
                 finally:
                     await controller.disconnect()

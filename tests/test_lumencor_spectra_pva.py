@@ -23,7 +23,9 @@ def test_acquisition_intensity_parameter_uses_percent():
     light = LumencorSpectra("TEST:", name="spectra")
     spec = create_plan_spec(plan, {"spectra": light})
     for percent in (0, 37, 100):
-        assert resolve_arguments(spec, {"intensity": percent}, {}) == {"intensity": percent}
+        assert resolve_arguments(spec, {"intensity": percent}, {}) == {
+            "intensity": percent
+        }
     for invalid in (-1, 101, 255):
         with pytest.raises(ValueError, match="intensity"):
             resolve_arguments(spec, {"intensity": invalid}, {})

@@ -9,24 +9,28 @@ positions in micrometres. Optional Z uses the pyhololab donor's separate
 
 from __future__ import annotations
 
-from dataclasses import dataclass
 import argparse
 import asyncio
 import json
 import math
 import sys
 import time
+from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any
 from uuid import uuid4
 
-from fastcs.attributes import AttributeIO, AttrR, AttrRW, AttrW, AttributeIORef
+from fastcs.attributes import AttributeIO, AttributeIORef, AttrR, AttrRW, AttrW
 from fastcs.controllers import Controller
 from fastcs.datatypes import Bool, Float, Int, String
 from fastcs.logging import logger
 from redsun.services import configure_logging
 
 from redsun_aht.robotic.device.asi._client import TENTHS_PER_UM, AsiXYClient
-from redsun_aht.robotic.device.asi._stage import AsiXYStage, quantize_tenths, tenths_to_um
+from redsun_aht.robotic.device.asi._stage import (
+    AsiXYStage,
+    quantize_tenths,
+    tenths_to_um,
+)
 from redsun_aht.robotic.device.fw1000_ascii import LX4000FilterWheel
 from redsun_aht.robotic.device.ludl._transport import OxiSerialSession
 from redsun_aht.robotic.services._process import (
@@ -35,10 +39,13 @@ from redsun_aht.robotic.services._process import (
     run,
     serve,
 )
-from redsun_aht.robotic.services._stage_telemetry import StageTelemetryIO
+from redsun_aht.robotic.services._stage_telemetry import (
+    LIVE_TELEMETRY_PERIOD,
+    StageTelemetryIO,
+    TelemetryRef,
+)
 from redsun_aht.robotic.services.ludl_serial_stage import (
     DEFAULT_POLL_PERIOD_MS,
-    LIVE_TELEMETRY_PERIOD,
     MAX_POLL_PERIOD_MS,
     MIN_POLL_PERIOD_MS,
     STAGE_GROUP,
@@ -53,7 +60,6 @@ from redsun_aht.robotic.services.ludl_serial_stage import (
     MotionStateRef,
     RelativeMoveRef,
     StopRef,
-    TelemetryRef,
     TraverseRef,
 )
 
@@ -70,6 +76,7 @@ class AsiClient(AsiXYClient):
     """Add the LX4000 Z route to the existing serial client."""
 
     async def read_z_counts(self) -> float:
+        """Read the focus axis in controller counts."""
         reply = await self._query("1HW Z")
         if reply.startswith(":A"):
             value = float(reply[2:].strip())
@@ -78,11 +85,13 @@ class AsiClient(AsiXYClient):
         raise ValueError(f"unexpected ASI Z position reply: {reply!r}")
 
     async def move_z_counts(self, target: int) -> None:
+        """Send an absolute focus target in controller counts."""
         reply = await self._query(f"1HM Z= {target:d}")
         if reply != ":A":
             raise RuntimeError(f"unexpected ASI Z move reply: {reply!r}")
 
     async def is_busy_z(self) -> bool:
+        """Read the focus axis motion status."""
         reply = await self._query("1H/")
         if reply == "B":
             return True
@@ -91,6 +100,7 @@ class AsiClient(AsiXYClient):
         raise ValueError(f"unexpected ASI Z status reply: {reply!r}")
 
     async def halt_z(self) -> None:
+        """Halt the focus axis through the serial controller."""
         reply = await self._query("1HHALT")
         if reply != ":A":
             raise RuntimeError(f"unexpected ASI Z halt reply: {reply!r}")
@@ -120,9 +130,12 @@ class AsiAxisIO(LudlSerialStageIO):
         self._z_faulted = False
 
     async def capture_z_origin(self) -> None:
+        """Record the initial focus position for travel bounds."""
         if self._max_z_offset_um is not None:
             if await self._client.is_busy_z():
-                raise RuntimeError("ASI Z must be idle before capturing the service origin")
+                raise RuntimeError(
+                    "ASI Z must be idle before capturing the service origin"
+                )
             self._z_origin_um = await self._read_z_um()
 
     async def _read_z_um(self) -> float:
@@ -132,17 +145,21 @@ class AsiAxisIO(LudlSerialStageIO):
         return value
 
     def interrupt_z(self) -> None:
+        """Request cancellation of any active focus move."""
         self._z_stop_generation += 1
 
     def begin_shutdown(self) -> None:
+        """Mark axis I/O as shutting down and interrupt focus motion."""
         self._closing = True
         self.interrupt_z()
 
     async def wait_for_axis_io(self) -> None:
+        """Wait for outstanding axis I/O to release its locks."""
         async with self._axis_lock:
             pass
 
     async def halt_z(self) -> None:
+        """Request a focus halt and verify the stopped position."""
         if self._z_origin_um is not None:
             async with self._z_command_lock:
                 await self._client.halt_z()
@@ -151,6 +168,7 @@ class AsiAxisIO(LudlSerialStageIO):
         return await self._stage.move_axis(axis, value)
 
     async def send(self, attr: AttrW[float, AxisRef], value: float) -> None:
+        """Route an EPICS setpoint to its stage axis."""
         if self._closing:
             raise RuntimeError("ASI stage service is shutting down")
         if self._z_faulted:
@@ -165,14 +183,19 @@ class AsiAxisIO(LudlSerialStageIO):
             raise ValueError("Z target must be finite")
         origin, limit = self._z_origin_um, self._max_z_offset_um
         if origin is None or limit is None:
-            raise RuntimeError("Z requires a configured travel envelope and startup readback")
+            raise RuntimeError(
+                "Z requires a configured travel envelope and startup readback"
+            )
         if self._stage.travel_bounds_enabled and abs(value - origin) > limit:
             raise ValueError("Z target exceeds the startup-relative travel envelope")
         raw_target = value * self._z_counts_per_um
         if not math.isfinite(raw_target):
             raise ValueError("Z target cannot be represented in controller counts")
         target = quantize_tenths(value, self._z_counts_per_um)
-        if self._stage.travel_bounds_enabled and abs(target / self._z_counts_per_um - origin) > limit:
+        if (
+            self._stage.travel_bounds_enabled
+            and abs(target / self._z_counts_per_um - origin) > limit
+        ):
             raise ValueError("Z target exceeds the startup-relative travel envelope")
 
         generation = self._z_stop_generation
@@ -233,6 +256,7 @@ class AsiAxisIO(LudlSerialStageIO):
             logger.exception("ASI Z stop could not be verified after a move fault")
 
     async def verify_z_stopped(self) -> None:
+        """Wait for focus motion to stop before accepting position."""
         deadline = time.monotonic() + 2.0
         while await self._client.is_busy_z():
             if time.monotonic() >= deadline:
@@ -243,6 +267,7 @@ class AsiAxisIO(LudlSerialStageIO):
         self.busy = False
 
     async def update(self, attr: AttrR[float, AxisRef]) -> None:
+        """Refresh the stage axis readback."""
         if self._closing:
             return
         if attr.io_ref.axis != "z":
@@ -260,6 +285,7 @@ class AsiStopIO(LudlStopIO):
         self._asi_axis_io = axis_io
 
     async def send(self, attr: AttrW[bool, StopRef], value: bool) -> None:
+        """Dispatch a stage halt request."""
         if not value:
             return
         self._asi_axis_io.interrupt_z()
@@ -405,6 +431,8 @@ class AsiProfileIO(AttributeIO[str, MotionProfileRef]):
 
 
 class WheelRef(AttributeIORef):
+    """Identify a filter wheel read or write operation."""
+
     pass
 
 
@@ -414,12 +442,16 @@ class WheelIO(AttributeIO[bool | int, WheelRef]):
     def __init__(self, wheel: LX4000FilterWheel) -> None:
         super().__init__()
         self._wheel = wheel
-        self.last_slot = AttrR(Int(), description="Last completed slot request, or -1 if unknown")
+        self.last_slot = AttrR(
+            Int(), description="Last completed slot request, or -1 if unknown"
+        )
 
     async def update(self, attr: AttrR) -> None:
+        """Publish filter wheel position or busy state."""
         await attr.update(await self._wheel.busy())
 
     async def send(self, attr: AttrW, value: int) -> None:
+        """Apply the requested filter slot."""
         if type(value) is not int or not 0 <= value <= 7:
             raise ValueError("Filter slot must be in 0..7")
         await self.last_slot.update(-1)
@@ -428,17 +460,23 @@ class WheelIO(AttributeIO[bool | int, WheelRef]):
 
 
 class AsiWheelController(Controller):
+    """Expose the filter wheel over the shared LX4000 transport."""
+
     def __init__(self, wheel: LX4000FilterWheel) -> None:
         self._wheel_io = WheelIO(wheel)
         super().__init__(ios=[self._wheel_io])
         self.busy = AttrR(Bool(), io_ref=WheelRef(update_period=0.5))
         self.last_slot = self._wheel_io.last_slot
         self.slot = AttrW(
-            Int(), io_ref=WheelRef(),
-            description="Zero-based filter slot request, completed after controller idle",
+            Int(),
+            io_ref=WheelRef(),
+            description=(
+                "Zero-based filter slot request, completed after controller idle"
+            ),
         )
 
     async def connect(self) -> None:
+        """Initialize the filter wheel attributes from the controller."""
         await self.last_slot.update(-1)
         await self._wheel_io.update(self.busy)
         await super().connect()
@@ -446,16 +484,21 @@ class AsiWheelController(Controller):
 
 @dataclass
 class TravelBoundsRef(AttributeIORef):
+    """Identify the stage travel-bounds control."""
+
     pass
 
 
 class TravelBoundsIO(AttributeIO[bool, TravelBoundsRef]):
+    """Apply changes to the stage travel-bounds setting."""
+
     def __init__(self, stage, axis_io):
         super().__init__()
         self.stage = stage
         self.axis_io = axis_io
 
     async def send(self, attr, value):
+        """Enable or disable travel bounds on the associated controller."""
         async with self.axis_io._axis_lock:
             if self.axis_io.busy or self.axis_io._closing:
                 raise RuntimeError("ASI stage must be idle to change travel bounds")
@@ -481,7 +524,9 @@ class AsiStageController(Controller):
         if not axes or len(set(axes)) != len(axes) or set(axes) - {"x", "y", "z"}:
             raise ValueError("select unique ASI axes from x, y and z")
         if ("z" in axes) != (max_z_offset_um is not None):
-            raise ValueError("select Z and specify its maximum startup-relative travel together")
+            raise ValueError(
+                "select Z and specify its maximum startup-relative travel together"
+            )
         if max_z_offset_um is not None and (
             isinstance(max_z_offset_um, bool)
             or not math.isfinite(max_z_offset_um)
@@ -604,9 +649,15 @@ class AsiStageController(Controller):
                 "Host-bracketed sampled ASI XY readbacks; not exposure-synchronized"
             ),
         )
-        motion.z_limits = AttrR(String(), description="Startup-relative Z interval in micrometres")
-        motion.xy_limits = AttrR(String(), description="Startup-relative X and Y intervals in micrometres")
-        motion.z_counts_per_um = AttrR(Float(), description="Z controller counts per micrometre")
+        motion.z_limits = AttrR(
+            String(), description="Startup-relative Z interval in micrometres"
+        )
+        motion.xy_limits = AttrR(
+            String(), description="Startup-relative X and Y intervals in micrometres"
+        )
+        motion.z_counts_per_um = AttrR(
+            Float(), description="Z controller counts per micrometre"
+        )
         self.add_sub_controller("motion", motion)
 
     async def connect(self) -> None:
@@ -615,17 +666,26 @@ class AsiStageController(Controller):
             origin = await self._stage.connect()
             await self.motion.xy_limits.update(json.dumps(self._stage.xy_limits_um))
             await self._axis_io.capture_z_origin()
-            z_origin, z_limit = self._axis_io._z_origin_um, self._axis_io._max_z_offset_um
+            z_origin, z_limit = (
+                self._axis_io._z_origin_um,
+                self._axis_io._max_z_offset_um,
+            )
             if z_origin is not None and z_limit is not None:
                 await self.motion.z_counts_per_um.update(self._axis_io._z_counts_per_um)
-                await self.motion.z_limits.update(json.dumps([z_origin - z_limit, z_origin + z_limit]))
+                await self.motion.z_limits.update(
+                    json.dumps([z_origin - z_limit, z_origin + z_limit])
+                )
             if self._axis_io.busy:
                 controller_busy = await self._stage.is_busy_xy()
                 traverse_live = (
                     self._traverse_io._task is not None
                     and not self._traverse_io._task.done()
                 )
-                if not controller_busy and not traverse_live and not self._axis_io._z_faulted:
+                if (
+                    not controller_busy
+                    and not traverse_live
+                    and not self._axis_io._z_faulted
+                ):
                     self._axis_io.busy = False
                     self._axis_io.outcome = "idle"
                     logger.warning(
@@ -732,7 +792,7 @@ class AsiStageController(Controller):
                     )
             except asyncio.CancelledError:
                 raise
-            except Exception:  # noqa: BLE001 - keep transient telemetry errors local.
+            except Exception:
                 logger.exception("ASI position poll failed")
             await asyncio.sleep(self._poll_period_s)
 
@@ -772,12 +832,13 @@ def build_controller(
     session = OxiSerialSession.open(
         port,
         baudrate=baudrate,
-        # A moving controller can take a long time to answer a status or position query, and a
-        # timed-out exchange is indistinguishable from a stage that did not move. Measured
-        # 2026-10-30: the same absolute move that timed out through this service completed on the
-        # same port with a 2 s session timeout (a +500 unit move landed within 3 units), so the
-        # 0.5 s default was the failure, not the motion. 10 s leaves room for a long jog, which is
-        # the common case on this stage.
+        # A moving controller can take a long time to answer a status or position query,
+        # and a timed-out exchange is indistinguishable from a stage that did not move.
+        # Measured 2026-10-30: the same absolute move that timed out through this
+        # service completed on the same port with a 2 s session timeout (a +500 unit
+        # move landed within 3 units), so the 0.5 s default was the failure, not the
+        # motion. 10 s leaves room for a long jog, which is the common case on this
+        # stage.
         timeout=10.0,
         stopbits=1,
         parity="N",
@@ -809,7 +870,9 @@ def build_controller(
             max_z_offset_um=max_z_offset_um,
         )
         if wheel is not None:
-            controller.add_sub_controller("Wheel", AsiWheelController(LX4000FilterWheel(session, wheel=wheel)))
+            controller.add_sub_controller(
+                "Wheel", AsiWheelController(LX4000FilterWheel(session, wheel=wheel))
+            )
         return controller
     except BaseException:
         client.close()
@@ -817,6 +880,7 @@ def build_controller(
 
 
 def main(argv: list[str] | None = None) -> int:
+    """Start the LX4000 FastCS service."""
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--port", required=True, help="sole-owned ASI serial port")
     parser.add_argument("--baudrate", type=int, default=115200)

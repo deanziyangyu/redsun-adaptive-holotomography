@@ -11,6 +11,8 @@ from redsun_aht.presenter.led_patterns import draw_pattern
 
 
 class LedPatternView(QtWidgets.QWidget):
+    """Display indexed LED maps and let the operator select a pattern."""
+
     placement = Dock("right", group="led-pattern-preview")
     sig_load = Signal(str)
     sig_select = Signal(str)
@@ -46,28 +48,40 @@ class LedPatternView(QtWidgets.QWidget):
             self.sig_select.emit(self._selector.itemData(index))
 
     def _load(self) -> None:
-        file, _ = QtWidgets.QFileDialog.getOpenFileName(self, "Preview LED map", "", "JSON maps (*.json)")
+        file, _ = QtWidgets.QFileDialog.getOpenFileName(
+            self, "Preview LED map", "", "JSON maps (*.json)"
+        )
         if file:
             self.sig_load.emit(file)
 
     @slot(thread="main")
     def set_patterns(self, labels: tuple, selected: str) -> None:
+        """Populate the selector with the available LED maps."""
         previous = self._selector.blockSignals(True)
         try:
             self._selector.clear()
             for label in labels:
-                self._selector.addItem(Path(label).name if Path(label).is_absolute() else label, label)
+                self._selector.addItem(
+                    Path(label).name if Path(label).is_absolute() else label, label
+                )
             self._selector.setCurrentIndex(self._selector.findData(selected))
         finally:
             self._selector.blockSignals(previous)
 
     @slot(thread="main")
     def set_pattern(self, panel, label: str, weights: tuple) -> None:
-        draw_pattern(self._figure, panel, Path(label).name if Path(label).is_absolute() else label, weights)
+        """Render the selected LED map in the preview."""
+        draw_pattern(
+            self._figure,
+            panel,
+            Path(label).name if Path(label).is_absolute() else label,
+            weights,
+        )
         self._message.hide()
         self._canvas.draw_idle()
 
     @slot(thread="main")
     def show_error(self, message: str) -> None:
+        """Display the error from a map import."""
         self._message.setText(message)
         self._message.show()

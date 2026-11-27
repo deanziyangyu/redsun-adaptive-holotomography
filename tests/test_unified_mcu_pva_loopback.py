@@ -98,12 +98,18 @@ async def test_correlated_x_state_over_pva():
         plan = HolospimPresenter("test").x28_readback(owner)
         future = engine(plan, {"event": lambda _, doc: docs.append(doc["data"])})
         await asyncio.wait_for(asyncio.wrap_future(future), 10)
-        assert docs == [{
-            "target_tenths": 0, "position_tenths": 0,
-            "speed_tenths_rpm": 0, "error_hundredths_degree": 0,
-            "home_flags": 3, "motor_flags": 3, "raw_hex": state.raw_hex,
-            "quality": "controller_reported",
-        }]
+        assert docs == [
+            {
+                "target_tenths": 0,
+                "position_tenths": 0,
+                "speed_tenths_rpm": 0,
+                "error_hundredths_degree": 0,
+                "home_flags": 3,
+                "motor_flags": 3,
+                "raw_hex": state.raw_hex,
+                "quality": "controller_reported",
+            }
+        ]
         await owner.release_reservation()
         assert port.commands == ["identity", "00", "zasyncxstate", "zasyncxstate"]
     finally:
@@ -693,11 +699,17 @@ async def test_x28_point_move_uses_service_bounds_and_shared_owner(cancel):
     prefix = "UT" + uuid.uuid4().hex[:12].upper()
     port = JogPort()
     controller = UnifiedMcuController(
-        UnifiedMcu(port), require_holospim_panel=True, x28_jog_bounds_tenths=(-36, 36),
+        UnifiedMcu(port),
+        require_holospim_panel=True,
+        x28_jog_bounds_tenths=(-36, 36),
     )
-    server = asyncio.create_task(serve_controller(controller, EpicsPVATransport(), prefix))
+    server = asyncio.create_task(
+        serve_controller(controller, EpicsPVATransport(), prefix)
+    )
     client = PvaUnifiedMcu(
-        prefix + ":", name="owner", x28_um_per_turn=1000,
+        prefix + ":",
+        name="owner",
+        x28_um_per_turn=1000,
         x28_jog_bounds_tenths=(-36, 36),
     )
     context = Context("pva")
@@ -705,15 +717,23 @@ async def test_x28_point_move_uses_service_bounds_and_shared_owner(cancel):
     try:
         await asyncio.wait_for(client.connect(), 10)
         with pytest.raises(Exception, match="target outside configured bounds"):
-            await asyncio.wait_for(context.put(prefix + ":XMoveRequest", json.dumps(request)), 5)
+            await asyncio.wait_for(
+                context.put(prefix + ":XMoveRequest", json.dumps(request)), 5
+            )
         await client.reserve()
         request["target"] = 18
         with pytest.raises(Exception, match="busy or reserved"):
-            await asyncio.wait_for(context.put(prefix + ":XMoveRequest", json.dumps(request)), 5)
+            await asyncio.wait_for(
+                context.put(prefix + ":XMoveRequest", json.dumps(request)), 5
+            )
         await client.release_reservation()
-        await asyncio.wait_for(context.put(prefix + ":XMoveCancel", request["request_id"]), 5)
+        await asyncio.wait_for(
+            context.put(prefix + ":XMoveCancel", request["request_id"]), 5
+        )
         with pytest.raises(Exception, match="cancelled before admission"):
-            await asyncio.wait_for(context.put(prefix + ":XMoveRequest", json.dumps(request)), 5)
+            await asyncio.wait_for(
+                context.put(prefix + ":XMoveRequest", json.dumps(request)), 5
+            )
         if cancel:
             move = asyncio.create_task(client.move_x_absolute(18))
             await asyncio.wait_for(port.started.wait(), 3)
@@ -732,10 +752,11 @@ async def test_x28_point_move_uses_service_bounds_and_shared_owner(cancel):
             last_command = "zasyncxstate"
         assert port.commands.count("zabs 18") == 1
         move_index = port.commands.index("zabs 18")
-        assert port.commands[move_index - 2:move_index] == [
-            "zasyncxconfig", "zasyncxstate",
+        assert port.commands[move_index - 2 : move_index] == [
+            "zasyncxconfig",
+            "zasyncxstate",
         ]
-        readbacks = port.commands[move_index + 1:]
+        readbacks = port.commands[move_index + 1 :]
         assert set(readbacks) == {last_command}
         assert len(readbacks) == 1 if cancel else len(readbacks) > 1
         if not cancel:
@@ -752,7 +773,9 @@ async def test_x28_mock_axis_is_discoverable_without_a_serial_connection():
     from redsun_aht.device.pva_unified_mcu import PvaUnifiedMcu
 
     owner = PvaUnifiedMcu(
-        "UNUSED:", name="mcu", x28_um_per_turn=-1000,
+        "UNUSED:",
+        name="mcu",
+        x28_um_per_turn=-1000,
         x28_jog_bounds_tenths=(-36, 72),
     )
     await owner.connect(mock=True)

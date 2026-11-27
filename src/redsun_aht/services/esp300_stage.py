@@ -116,7 +116,8 @@ class Esp300AxisController(MMAxisController):
     def __init__(self, axis: str, io: AxisPositionIO) -> None:
         super().__init__(axis, io)
         self.stop_active_request = AttrW(
-            Bool(), description="Stop if the ESP300 axis has an active move",
+            Bool(),
+            description="Stop if the ESP300 axis has an active move",
         )
         self.stop_active_request.set_on_put_callback(self._stop_active)
 
@@ -129,9 +130,15 @@ class Esp300AxisController(MMAxisController):
 def build_controller(io: Esp300StageIO, *, provenance: str = "measured") -> Controller:
     """Build the shared positioner PV tree with encoder readback."""
     controller = Controller()
-    controller.add_sub_controller("stage", MMStageGroup(
-        io, AXES, provenance, axis_controller=Esp300AxisController,
-    ))
+    controller.add_sub_controller(
+        "stage",
+        MMStageGroup(
+            io,
+            AXES,
+            provenance,
+            axis_controller=Esp300AxisController,
+        ),
+    )
     return controller
 
 

@@ -27,8 +27,11 @@ _MOCK_TRAVEL_UM = 1000.0
 
 def _bounded_mock_position(value: float, *, enabled: bool = True) -> float:
     if enabled and not -_MOCK_TRAVEL_UM <= value <= _MOCK_TRAVEL_UM:
-        raise ValueError("Mock LX4000 target exceeds the startup-relative travel envelope")
+        raise ValueError(
+            "Mock LX4000 target exceeds the startup-relative travel envelope"
+        )
     return value
+
 
 class AsiMotion(StandardReadable, Loggable):
     """Service controls and terminal state for bounded native ASI moves.
@@ -97,16 +100,20 @@ class AsiSerialStage(StandardReadable, Loggable):
             self.xy = AsiStageAxes(prefix, name="xy")
             self.motion = AsiMotion(prefix, name="motion")
 
-
     async def connect(self, *args, **kwargs) -> None:
         mock = kwargs.get("mock", args[0] if args else False)
         if mock:
             for axis in ("x", "y", "z"):
                 if axis not in self.xy.axis:
                     motor = MMAxis()
-                    with motor.add_children_as_readables(StandardReadableFormat.HINTED_SIGNAL):
+                    with motor.add_children_as_readables(
+                        StandardReadableFormat.HINTED_SIGNAL
+                    ):
                         motor.position = soft_signal_rw(
-                            float, 0.0, units="um", precision=1,
+                            float,
+                            0.0,
+                            units="um",
+                            precision=1,
                         )
                     self.xy.axis[axis] = motor
         await super().connect(*args, **kwargs)
@@ -119,14 +126,31 @@ class AsiSerialStage(StandardReadable, Loggable):
 
             callback_on_mock_put(self.motion.travel_bounds, configure_bounds)
             for motor in self.xy.axis.values():
-                callback_on_mock_put(motor.position, lambda value: _bounded_mock_position(value, enabled=bounds_enabled))
-            set_mock_value(self.motion.z_limits, json.dumps([-_MOCK_TRAVEL_UM, _MOCK_TRAVEL_UM]))
-            set_mock_value(self.motion.xy_limits, json.dumps({axis: [-_MOCK_TRAVEL_UM, _MOCK_TRAVEL_UM] for axis in ("x", "y")}))
+                callback_on_mock_put(
+                    motor.position,
+                    lambda value: _bounded_mock_position(value, enabled=bounds_enabled),
+                )
+            set_mock_value(
+                self.motion.z_limits, json.dumps([-_MOCK_TRAVEL_UM, _MOCK_TRAVEL_UM])
+            )
+            set_mock_value(
+                self.motion.xy_limits,
+                json.dumps(
+                    {axis: [-_MOCK_TRAVEL_UM, _MOCK_TRAVEL_UM] for axis in ("x", "y")}
+                ),
+            )
             set_mock_value(self.motion.z_counts_per_um, 10.0)
-            set_mock_value(self.motion.profile, json.dumps({
-                axis: {"backlash_mm": distance}
-                for axis, distance in zip("xyz", (0.016, 0.016, 0.010), strict=True)
-            }))
+            set_mock_value(
+                self.motion.profile,
+                json.dumps(
+                    {
+                        axis: {"backlash_mm": distance}
+                        for axis, distance in zip(
+                            "xyz", (0.016, 0.016, 0.010), strict=True
+                        )
+                    }
+                ),
+            )
         object.__setattr__(self.xy.axis, "_halt", self.motion.stop_)
 
 

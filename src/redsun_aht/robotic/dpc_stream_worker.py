@@ -124,6 +124,7 @@ class DpcStreamWorker:
         return row
 
     def prepare(self):
+        """Read and validate the worker's ready response."""
         row = self._response()
         if row["status"] != "ready":
             raise RuntimeError("The Redsun DPC worker did not finish preparation")
@@ -131,6 +132,7 @@ class DpcStreamWorker:
         return row
 
     def solve(self, shots):
+        """Send a complete four-shot cycle and read its phase plane."""
         if shots.shape != (4, *self.shape) or shots.dtype != np.uint16:
             raise ValueError(
                 "DPC shots no longer match the calibrated camera ROI or dtype"
@@ -150,6 +152,7 @@ class DpcStreamWorker:
         return np.frombuffer(data, dtype="<f4").reshape(self.shape)
 
     def close(self):
+        """Stop the worker subprocess and close both pipes."""
         if self.process.poll() is None:
             self.process.terminate()
             try:
@@ -220,6 +223,7 @@ def prepare_solver(
 
 
 def main():
+    """Serve binary phase reconstruction requests on the worker pipes."""
     parser = argparse.ArgumentParser(description=__doc__)
     for argument in ("config", "reference"):
         parser.add_argument(argument, type=Path)

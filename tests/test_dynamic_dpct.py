@@ -197,10 +197,14 @@ async def test_arh_service_upload_uses_live_slot_protocol(firmware):
     service._led_pixels = 61
     request_id = uuid4().hex
     pixels = bytes(range(61))
-    await service.set_led_array(json.dumps({
-        "action": "dynamic_map",
-        "value": {"id": request_id, "slot": 5, "pixels": list(pixels)},
-    }))
+    await service.set_led_array(
+        json.dumps(
+            {
+                "action": "dynamic_map",
+                "value": {"id": request_id, "slot": 5, "pixels": list(pixels)},
+            }
+        )
+    )
     result = json.loads(service.dynamic_pattern_result.get())
     assert result["id"] == request_id
     assert result["slot"] == 5

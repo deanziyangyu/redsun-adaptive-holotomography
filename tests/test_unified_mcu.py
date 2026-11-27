@@ -900,7 +900,10 @@ async def test_bounded_x28_point_move_requires_settled_readback(readback):
         assert port.commands[-1] == "zstop"
         assert mcu.uncertain
     assert port.commands[1:5] == [
-        "zasyncxconfig", "zasyncxstate", "zabs 18", "zasyncxstate",
+        "zasyncxconfig",
+        "zasyncxstate",
+        "zabs 18",
+        "zasyncxstate",
     ]
 
 

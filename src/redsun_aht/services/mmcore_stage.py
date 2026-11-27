@@ -526,10 +526,14 @@ class MMStageGroup(Controller):  # type: ignore[misc]
     """The stage itself: its named axes and its stage-wide stop request."""
 
     def __init__(
-        self, io: AxisPositionIO, axes: Iterable[str], provenance: str = "unknown",
+        self,
+        io: AxisPositionIO,
+        axes: Iterable[str],
+        provenance: str = "unknown",
         *,
-        axis_controller: Callable[[str, AxisPositionIO], MMAxisController]
-        = MMAxisController,
+        axis_controller: Callable[
+            [str, AxisPositionIO], MMAxisController
+        ] = MMAxisController,
     ) -> None:
         super().__init__(ios=[io])
         self._io = io

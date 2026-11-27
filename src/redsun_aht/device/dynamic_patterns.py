@@ -48,29 +48,37 @@ class DynamicPatternLink:
     ) -> str:
         # A timeout can occur after the firmware has processed the command. Retry
         # once and ignore the extra copy if both replies subsequently arrive.
+        """Send a dynamic-pattern command and receive its response."""
         for attempt in range(retries + 1):
             await self.write(command)
             deadline = asyncio.get_running_loop().time() + self.timeout_s
             try:
                 while True:
-                    response = await self.read(deadline - asyncio.get_running_loop().time())
+                    response = await self.read(
+                        deadline - asyncio.get_running_loop().time()
+                    )
                     if response == expected:
                         if attempt:
                             replay.add(response)
                         return response
                     if response not in replay:
-                        raise DynamicPatternError(f"unexpected response to {command}: {response!r}")
+                        raise DynamicPatternError(
+                            f"unexpected response to {command}: {response!r}"
+                        )
             except TimeoutError:
                 if attempt == retries:
                     raise
         raise AssertionError("unreachable retry state")
 
     async def capabilities(self) -> tuple[int, int]:
+        """Read the dynamic-pattern capabilities of the controller."""
         await self.write("DPCAPS?")
         response = await self.read(self.timeout_s)
         match = re.fullmatch(r"DPCAPS 1 (61|91) 5 ([1-9][0-9]?) 1", response)
         if match is None or int(match[2]) > 20:
-            raise DynamicPatternError(f"unsupported dynamic pattern protocol: {response!r}")
+            raise DynamicPatternError(
+                f"unsupported dynamic pattern protocol: {response!r}"
+            )
         return int(match[1]), int(match[2])
 
     async def upload_dynamic_pattern(self, slot: int, pixels: bytes) -> DynamicPattern:
@@ -82,7 +90,9 @@ class DynamicPatternLink:
             raise ValueError(f"expected {pixel_count} pixel bytes")
         await self.write(f"DPSLOT? {slot}")
         response = await self.read(self.timeout_s)
-        match = re.fullmatch(rf"DPSLOT {slot} ([0-9]{{1,10}}) ([0-9]{{1,10}})", response)
+        match = re.fullmatch(
+            rf"DPSLOT {slot} ([0-9]{{1,10}}) ([0-9]{{1,10}})", response
+        )
         if match is None or int(match[1]) >= 0xFFFFFFFF or int(match[2]) > 0xFFFFFFFF:
             raise DynamicPatternError(f"invalid slot state: {response!r}")
         generation = int(match[1])
@@ -92,13 +102,15 @@ class DynamicPatternLink:
         try:
             await self.exchange(
                 f"DPBEGIN {transaction} {slot} {generation} {checksum}",
-                f"DPBEGIN {transaction}", replay,
+                f"DPBEGIN {transaction}",
+                replay,
             )
             for offset in range(0, pixel_count, chunk_size):
                 chunk = pixels[offset : offset + chunk_size].hex()
                 await self.exchange(
                     f"DPWRITE {transaction} {offset} {chunk}",
-                    f"DPWRITE {transaction} {offset}", replay,
+                    f"DPWRITE {transaction} {offset}",
+                    replay,
                 )
             commit = f"DPCOMMIT {transaction} {slot} {generation + 1} {checksum}"
             try:
@@ -115,4 +127,6 @@ class DynamicPatternLink:
         except BaseException:
             await self.cleanup(f"DPABORT {transaction}")
             raise
-        return DynamicPattern(slot, generation + 1, checksum, hashlib.sha256(pixels).hexdigest())
+        return DynamicPattern(
+            slot, generation + 1, checksum, hashlib.sha256(pixels).hexdigest()
+        )

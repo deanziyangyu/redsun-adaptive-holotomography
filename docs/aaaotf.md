@@ -65,12 +65,16 @@ time. For example, a plan can do the following:
 
 ```python
 yield from abs_set(laser, "all_off", wait=True)
-yield from abs_set(laser, {
-    "Channel": 1,
-    "Frequency (MHz)": 92.63,
-    "Maximum intensity (dB)": 1900,
-    "Power (% of max)": 100,
-}, wait=True)
+yield from abs_set(
+    laser,
+    {
+        "Channel": 1,
+        "Frequency (MHz)": 92.63,
+        "Maximum intensity (dB)": 1900,
+        "Power (% of max)": 100,
+    },
+    wait=True,
+)
 ```
 
 `State` accepts 0 or 1. Channel and RF changes require all slots OFF.

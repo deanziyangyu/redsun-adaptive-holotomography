@@ -33,7 +33,9 @@ class TestSerialCancellation(unittest.IsolatedAsyncioTestCase):
         try:
             await asyncio.wait_for(port.poll_started.wait(), 1)
             poll.cancel()
-            halt = asyncio.create_task(session.exchange(b"2HHALT\r", terminator=b"\x03"))
+            halt = asyncio.create_task(
+                session.exchange(b"2HHALT\r", terminator=b"\x03")
+            )
             await asyncio.sleep(0)
             self.assertEqual(port.commands, [b"3F?\r"])
             self.assertFalse(poll.done())
@@ -44,4 +46,6 @@ class TestSerialCancellation(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(port.commands, [b"3F?\r", b"2HHALT\r"])
         finally:
             port.release_reply.set()
-            await asyncio.gather(*([poll, halt] if halt else [poll]), return_exceptions=True)
+            await asyncio.gather(
+                *([poll, halt] if halt else [poll]), return_exceptions=True
+            )

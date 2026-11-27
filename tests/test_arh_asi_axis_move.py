@@ -16,8 +16,11 @@ class TestAsiAxisMove(unittest.IsolatedAsyncioTestCase):
                 client.is_busy_z.return_value = False
                 client.read_z_counts.side_effect = [0.0, actual, actual, 20.0]
                 io = AsiAxisIO(
-                    AsiXYStage(client), client, z_counts_per_um=10,
-                    max_z_offset_um=1000, poll_period_s=0.05,
+                    AsiXYStage(client),
+                    client,
+                    z_counts_per_um=10,
+                    max_z_offset_um=1000,
+                    poll_period_s=0.05,
                 )
                 await io.capture_z_origin()
                 attr = SimpleNamespace(io_ref=SimpleNamespace(axis="z"))
@@ -32,7 +35,9 @@ class TestAsiAxisMove(unittest.IsolatedAsyncioTestCase):
                     client.halt_z.assert_awaited_once()
                     self.assertFalse(io.busy)
                     io._move_axis = AsyncMock(return_value=(1.0, 0.0))
-                    await io.send(SimpleNamespace(io_ref=SimpleNamespace(axis="x")), 1.0)
+                    await io.send(
+                        SimpleNamespace(io_ref=SimpleNamespace(axis="x")), 1.0
+                    )
                     await io.send(attr, 2.0)
                     self.assertEqual(io.outcome, "completed")
                 self.assertEqual(client.move_z_counts.await_args_list[0].args, (10,))
@@ -43,8 +48,9 @@ class TestAsiAxisMove(unittest.IsolatedAsyncioTestCase):
         client.read_z_counts.side_effect = [0.0, 14.0, 14.0]
         stage = AsiXYStage(client)
         stage.stop = AsyncMock()
-        io = AsiAxisIO(stage, client, z_counts_per_um=10,
-                       max_z_offset_um=1000, poll_period_s=0.05)
+        io = AsiAxisIO(
+            stage, client, z_counts_per_um=10, max_z_offset_um=1000, poll_period_s=0.05
+        )
         await io.capture_z_origin()
         z = SimpleNamespace(io_ref=SimpleNamespace(axis="z"))
         x = SimpleNamespace(io_ref=SimpleNamespace(axis="x"))
@@ -62,14 +68,23 @@ class TestAsiAxisMove(unittest.IsolatedAsyncioTestCase):
         ):
             with self.subTest(axis=axis):
                 client = AsyncMock()
-                client.read_xy_tenths.side_effect = [(0, 0), before, settled, settled, settled]
+                client.read_xy_tenths.side_effect = [
+                    (0, 0),
+                    before,
+                    settled,
+                    settled,
+                    settled,
+                ]
                 client.is_busy_xy.return_value = False
                 stage = AsiXYStage(client, max_xy_offset_um=1000, counts_per_um=10)
                 await stage.connect()
 
                 io = AsiAxisIO(
-                    stage, client, z_counts_per_um=10,
-                    max_z_offset_um=1000, poll_period_s=0.05,
+                    stage,
+                    client,
+                    z_counts_per_um=10,
+                    max_z_offset_um=1000,
+                    poll_period_s=0.05,
                 )
                 await io.send(SimpleNamespace(io_ref=SimpleNamespace(axis=axis)), 0.0)
 
@@ -83,10 +98,18 @@ class TestAsiAxisMove(unittest.IsolatedAsyncioTestCase):
         stage = AsiXYStage(client, max_xy_offset_um=1000, counts_per_um=10)
         await stage.connect()
         io = AsiAxisIO(
-            stage, client, z_counts_per_um=10,
-            max_z_offset_um=1000, poll_period_s=0.05,
+            stage,
+            client,
+            z_counts_per_um=10,
+            max_z_offset_um=1000,
+            poll_period_s=0.05,
         )
-        for axis, target in (("x", 1010.1), ("x", -990.1), ("y", 980.1), ("y", -1020.1)):
+        for axis, target in (
+            ("x", 1010.1),
+            ("x", -990.1),
+            ("y", 980.1),
+            ("y", -1020.1),
+        ):
             with self.subTest(axis=axis, target=target):
                 attr = SimpleNamespace(io_ref=SimpleNamespace(axis=axis))
                 with self.assertRaises(ValueError):

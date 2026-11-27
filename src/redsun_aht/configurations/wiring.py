@@ -264,8 +264,9 @@ def wire_led_patterns(presenter, view):
             selected = presenter.read(filename)
         except (OSError, ValueError) as error:
             errors.append(f"{filename}: {error}")
-    names, panel, label, weights = (presenter.contents(selected) if selected is not None
-                                    else presenter.contents())
+    names, panel, label, weights = (
+        presenter.contents(selected) if selected is not None else presenter.contents()
+    )
     view.set_patterns(names, label)
     view.set_pattern(panel, label, weights)
     if errors:

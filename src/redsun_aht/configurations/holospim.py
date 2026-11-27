@@ -53,8 +53,12 @@ class HolospimPositionerView(PositionerView):
         self._jog_pending: str | None = None
         self._jog_moving: set[str] = set()
         self._jog = LiveJog(
-            poller.read, self._move_jog, self._stop_jog, halt_mcu=self._stop_jog,
-            zdt_is_focus=True, supported_axes=targets,
+            poller.read,
+            self._move_jog,
+            self._stop_jog,
+            halt_mcu=self._stop_jog,
+            zdt_is_focus=True,
+            supported_axes=targets,
         )
         self._jog_timer = QtCore.QTimer(self)
         self._jog_timer.setInterval(150)
@@ -69,16 +73,20 @@ class HolospimPositionerView(PositionerView):
             self._jog.stop()
 
     def _poll_survey_jog(self) -> None:
-        if (self._jog_devices & self._held_boxes or not self.isVisible()
-                or QtWidgets.QApplication.applicationState()
-                != QtCore.Qt.ApplicationState.ApplicationActive):
+        if (
+            self._jog_devices & self._held_boxes
+            or not self.isVisible()
+            or QtWidgets.QApplication.applicationState()
+            != QtCore.Qt.ApplicationState.ApplicationActive
+        ):
             self._jog.stop()
             return
         self._jog.poll()
 
     def _move_jog(self, axis: str, delta: float) -> None:
         if (
-            self._jog_moving or self._jog_pending
+            self._jog_moving
+            or self._jog_pending
             or self._jog_devices & self._held_boxes
         ):
             return
@@ -189,7 +197,8 @@ class HolospimSession(QtSession):
             self.positioner_widget.configure_jog(targets)
         yield from wire_led_patterns(self.led_pattern_ctrl, self.led_pattern_widget)
         lasers = [
-            name for name, device in self.devices.items()
+            name
+            for name, device in self.devices.items()
             if isinstance(device, AttachedAAAOTF)
         ]
         self._laser_name = lasers[0] if len(lasers) == 1 else None
@@ -218,7 +227,8 @@ class HolospimSession(QtSession):
     def _launch_hardware_plan(self, plan: str, values: dict) -> None:
         if (
             plan not in {"holospim_laser_profile", "holospim_laser_settings"}
-            or plan not in self.acq_ctrl.plans or self._laser_name is None
+            or plan not in self.acq_ctrl.plans
+            or self._laser_name is None
         ):
             self.hardware_widget.plan_failed(plan, "No unique AOTF device and plan")
             return

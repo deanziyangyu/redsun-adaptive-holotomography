@@ -11,7 +11,14 @@ import numpy as np
 
 
 def select_extent_tiles(
-    offsets, origin, direction, scout_path, zdt_um, *, roi, rotary_steps,
+    offsets,
+    origin,
+    direction,
+    scout_path,
+    zdt_um,
+    *,
+    roi,
+    rotary_steps,
 ):
     """Return one decision per proposed tile, preserving strip sentinels.
 
@@ -34,14 +41,19 @@ def select_extent_tiles(
         scout_roi = scout["camera_roi"].item()
         scout_rotary = scout["rotary_steps"]
     if (
-        affine.shape != (2, 3) or not np.isfinite(affine).all()
+        affine.shape != (2, 3)
+        or not np.isfinite(affine).all()
         or abs(np.linalg.det(affine[:, :2])) < 1e-8
-        or coverage.ndim != 2 or protected.shape != coverage.shape
-        or coverage.dtype != np.bool_ or protected.dtype != np.bool_
+        or coverage.ndim != 2
+        or protected.shape != coverage.shape
+        or coverage.dtype != np.bool_
+        or protected.dtype != np.bool_
         or not (coverage & protected).any()
         or not np.isfinite([width, height, pad]).all()
-        or min(width, height) <= 0 or pad < 0
-        or focus.shape != (2,) or not np.isfinite(focus).all()
+        or min(width, height) <= 0
+        or pad < 0
+        or focus.shape != (2,)
+        or not np.isfinite(focus).all()
     ):
         raise ValueError("Invalid SLAR scout geometry, mask or focus")
     if (
@@ -75,12 +87,18 @@ def select_extent_tiles(
             reason = "sample_or_boundary"
         else:
             reason = "observed_blank"
-        decisions.append({
-            "index": index, "grid": [col, row], "selected": reason != "observed_blank",
-            "reason": reason,
-            "scout_box_xyxy": [int(left), int(top), int(right), int(bottom)],
-        })
+        decisions.append(
+            {
+                "index": index,
+                "grid": [col, row],
+                "selected": reason != "observed_blank",
+                "reason": reason,
+                "scout_box_xyxy": [int(left), int(top), int(right), int(bottom)],
+            }
+        )
     return {
-        "scout_path": str(path.resolve()), "scout_sha256": digest,
-        "counts": dict(Counter(row["reason"] for row in decisions)), "tiles": decisions,
+        "scout_path": str(path.resolve()),
+        "scout_sha256": digest,
+        "counts": dict(Counter(row["reason"] for row in decisions)),
+        "tiles": decisions,
     }

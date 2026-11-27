@@ -16,19 +16,27 @@ from redsun_aht.presenter.led_patterns import (
 )
 
 
-@pytest.mark.parametrize("name, center, counts, maximum", [
-    ("arh", 60, (1, 6, 12, 18, 24), 39),
-    ("holospim", 0, (1, 6, 12, 18, 24, 30), 13.5),
-])
+@pytest.mark.parametrize(
+    "name, center, counts, maximum",
+    [
+        ("arh", 60, (1, 6, 12, 18, 24), 39),
+        ("holospim", 0, (1, 6, 12, 18, 24, 30), 13.5),
+    ],
+)
 def test_semicircle_follows_panel_coordinates(name, center, counts, maximum):
     panel = PANELS[name]
     points = panel.coordinates()
     assert len(set(points)) == sum(counts)
     assert points[center] == (0, 0)
-    assert Counter(round(hypot(x, y), 4) for x, y in points) == dict(zip(panel.radii_mm, counts))
+    assert Counter(round(hypot(x, y), 4) for x, y in points) == dict(
+        zip(panel.radii_mm, counts, strict=True)
+    )
     assert panel.radii_mm[-1] == maximum
     weights = graded_semicircle(panel)
-    assert all((weight > 0) == (x > 1e-9) for weight, (x, _) in zip(weights, points, strict=True))
+    assert all(
+        (weight > 0) == (x > 1e-9)
+        for weight, (x, _) in zip(weights, points, strict=True)
+    )
 
 
 def test_import_uses_hardware_order_and_rejects_wrong_panel(tmp_path):
@@ -70,7 +78,7 @@ def test_led_plot_draws_as_dock_height_changes():
     figure = Figure(layout="constrained")
     canvas = FigureCanvasAgg(figure)
     draw_pattern(figure, panel, DIAGNOSTIC, graded_semicircle(panel))
-    for height in (4.2, 1.1, .35, 4.2):
+    for height in (4.2, 1.1, 0.35, 4.2):
         figure.set_size_inches(3.6, height)
         canvas.draw()
         assert len(figure.axes) == 2
@@ -79,6 +87,10 @@ def test_led_plot_draws_as_dock_height_changes():
 
 def test_profile_sources_are_relative_to_profile(tmp_path):
     config = tmp_path / "instrument.yaml"
-    config.write_text("presenters:\n  led_pattern_ctrl:\n    sources: [patterns/center.json]\n")
-    sources = read_instrument_profile(config)["presenters"]["led_pattern_ctrl"]["sources"]
+    config.write_text(
+        "presenters:\n  led_pattern_ctrl:\n    sources: [patterns/center.json]\n"
+    )
+    sources = read_instrument_profile(config)["presenters"]["led_pattern_ctrl"][
+        "sources"
+    ]
     assert sources == [str(tmp_path / "patterns" / "center.json")]

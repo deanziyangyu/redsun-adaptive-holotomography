@@ -95,7 +95,10 @@ class PvaUnifiedMcu(PvaXState):
     x_move_cancel: SignalW[str]
 
     def __init__(
-        self, prefix: str, *, name: str = "",
+        self,
+        prefix: str,
+        *,
+        name: str = "",
         x28_um_per_turn: float | None = None,
         x28_jog_bounds_tenths: tuple[int, int] | None = None,
     ) -> None:
@@ -114,7 +117,9 @@ class PvaUnifiedMcu(PvaXState):
             raise ValueError("X28 Positioner requires both scale and bounds")
 
     async def connect(
-        self, mock: bool | DeviceMock[Any] = False, timeout: float = DEFAULT_TIMEOUT,
+        self,
+        mock: bool | DeviceMock[Any] = False,
+        timeout: float = DEFAULT_TIMEOUT,
         force_reconnect: bool = False,
     ) -> None:
         """Use local X28 travel when the session uses mock devices."""

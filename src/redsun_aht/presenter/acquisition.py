@@ -55,14 +55,14 @@ from redsun.presenter.utils import (
 )
 from redsun.registry import CallbackType, HasPlans, PlanEntry
 
+from redsun_aht.presenter.arh import ArhPresenter
 from redsun_aht.presenter.detector import (
     LIVE_STREAM,
     STREAM,
     DetectorPresenter,
 )
 from redsun_aht.protocols import LiveFlyer  # noqa: TC001
-from redsun_aht.presenter.arh import ArhPresenter
-from redsun_aht.robotic.device.workcell_webcam import WorkcellWebcam
+from redsun_aht.robotic.device.workcell_webcam import WorkcellWebcam  # noqa: TC001
 
 __all__ = [
     "CAMERA_ROLE_NOTICE",
@@ -354,22 +354,36 @@ class ArhAcquisitionPresenter(AcquisitionPresenter):
         callbacks: Mapping[str, CallbackType],
         paths: SessionPathProvider,
     ) -> None:
-        self._arh = next((source for source in plan_sources.values()
-                          if isinstance(source, ArhPresenter)), None)
+        self._arh = next(
+            (
+                source
+                for source in plan_sources.values()
+                if isinstance(source, ArhPresenter)
+            ),
+            None,
+        )
         super().setup(plan_sources, callbacks, paths)
 
     @continuous
     def live_stream(
-        self, detectors: Sequence[LiveFlyer] = (), frames: int = 10,
-        write_forever: bool = False, /, stream: PlanAction = STREAM,
+        self,
+        detectors: Sequence[LiveFlyer] = (),
+        frames: int = 10,
+        write_forever: bool = False,
+        /,
+        stream: PlanAction = STREAM,
         webcam: Sequence[WorkcellWebcam] = (),
     ) -> MsgGenerator[None]:
         """Preview microscope detectors or a single workcell webcam."""
         if webcam:
             if detectors or len(webcam) != 1:
-                raise ValueError("Select the workcell webcam on its own for live preview")
+                raise ValueError(
+                    "Select the workcell webcam on its own for live preview"
+                )
             if self._arh is None:
                 raise RuntimeError("The session has no workcell preview presenter")
-            yield from self._arh.workcell_preview(webcam[0], frames, continuous=write_forever)
+            yield from self._arh.workcell_preview(
+                webcam[0], frames, continuous=write_forever
+            )
             return
         yield from super().live_stream(detectors, frames, write_forever, stream)

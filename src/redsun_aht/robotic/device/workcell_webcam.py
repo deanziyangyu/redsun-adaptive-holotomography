@@ -5,6 +5,8 @@ from ophyd_async.fastcs.core import fastcs_connector
 
 
 class WorkcellWebcam(StandardReadable):
+    """Expose the workcell camera capture and recording controls."""
+
     start: SignalW[bool]
     snap: SignalW[bool]
     finish: SignalW[bool]

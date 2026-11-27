@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import asyncio
-import json
+import contextlib
 import math
 import time
 from dataclasses import dataclass
@@ -17,19 +17,19 @@ from fastcs.attributes import (
     AttrW,
 )
 from fastcs.controllers import Controller
-from fastcs.datatypes import Bool, Float, String
+from fastcs.datatypes import Float
 from fastcs.logging import logger
 
 from redsun_aht.robotic.device._motion import HALTED_OUTCOME, MoveHalted
-from redsun_aht.robotic.device.asi._stage import AsiXYStage
 from redsun_aht.robotic.device.ludl._commands import (
     decode_relative_move_command,
     decode_traverse_command,
 )
-from ._stage_telemetry import LIVE_TELEMETRY_PERIOD, TelemetryRef
 
 if TYPE_CHECKING:
-    from collections.abc import Awaitable, Callable, Iterable
+    from collections.abc import Awaitable, Callable
+
+    from redsun_aht.robotic.device.asi._stage import AsiXYStage
 
 STAGE_GROUP: Final = "stage"
 UNITS: Final = "um"
@@ -226,32 +226,23 @@ class LudlTraverseIO(AttributeIO[str, TraverseRef]):
                 return
 
     async def _run(self, target: tuple[float, float], request_id: str) -> None:
-        result = "unknown"
-        error: str | None = None
-        actual_xy_um: tuple[float, float] | None = None
         try:
             async with self._axis_io._axis_lock:
                 self._axis_io.outcome = "moving"
-                actual_xy_um = await self._stage.move_xy(
-                    (float(target[0]), float(target[1]))
-                )
+                await self._stage.move_xy((float(target[0]), float(target[1])))
         except asyncio.CancelledError:
             self._axis_io.outcome = "unknown"
-            error = "traverse task cancelled during service shutdown"
             raise
         except MoveHalted as exc:
-            # A stop request ended the move: the facade reports the settled position and the
-            # service publishes a known outcome instead of staying busy until its timeout.
-            actual_xy_um = exc.position_xy_um
-            result = HALTED_OUTCOME
-            self._axis_io.outcome = result
+            # A stop request ended the move: the facade reports the settled position and
+            # the service publishes a known outcome instead of staying busy until its
+            # timeout.
+            self._axis_io.outcome = HALTED_OUTCOME
             logger.info(f"Bounded traverse halted: {exc}")
-        except Exception as exc:
+        except Exception:
             self._axis_io.outcome = "unknown"
-            error = f"{type(exc).__name__}: {exc}"
             logger.exception("Native Ludl bounded traverse failed; outcome unknown")
         else:
-            result = "completed"
             self._axis_io.outcome = "completed"
         finally:
             self._axis_io.busy = False
@@ -264,10 +255,8 @@ class LudlTraverseIO(AttributeIO[str, TraverseRef]):
         if task is None or task.done():
             return
         task.cancel()
-        try:
+        with contextlib.suppress(asyncio.CancelledError):
             await task
-        except asyncio.CancelledError:
-            pass
 
 
 class LudlRelativeMoveIO(AttributeIO[str, RelativeMoveRef]):
@@ -301,23 +290,17 @@ class LudlRelativeMoveIO(AttributeIO[str, RelativeMoveRef]):
         )
 
     async def _run(self, delta: tuple[float, float], request_id: str) -> None:
-        result = "unknown"
-        error: str | None = None
-        actual_xy_um: tuple[float, float] | None = None
         try:
             async with self._axis_io._axis_lock:
                 self._axis_io.outcome = "moving"
-                actual_xy_um = await self._move_relative(delta)
+                await self._move_relative(delta)
         except asyncio.CancelledError:
             self._axis_io.outcome = "unknown"
-            error = "relative move cancelled during service shutdown"
             raise
-        except Exception as exc:
+        except Exception:
             self._axis_io.outcome = "unknown"
-            error = f"{type(exc).__name__}: {exc}"
             logger.exception("Ludl relative move failed; outcome unknown")
         else:
-            result = "completed"
             self._axis_io.outcome = "completed"
         finally:
             self._axis_io.busy = False
@@ -328,10 +311,8 @@ class LudlRelativeMoveIO(AttributeIO[str, RelativeMoveRef]):
         if task is None or task.done():
             return
         task.cancel()
-        try:
+        with contextlib.suppress(asyncio.CancelledError):
             await task
-        except asyncio.CancelledError:
-            pass
 
 
 class LudlAxisController(Controller):

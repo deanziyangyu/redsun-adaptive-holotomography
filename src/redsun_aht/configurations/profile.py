@@ -104,7 +104,8 @@ def check_holospim_host(layers: Sequence[dict], *, force: bool = False) -> None:
             if (
                 not isinstance(args, dict)
                 or args.get("require-holospim-panel") is not True
-                or not isinstance(roll_bounds, (list, tuple)) or len(roll_bounds) != 2
+                or not isinstance(roll_bounds, (list, tuple))
+                or len(roll_bounds) != 2
                 or any(type(value) is not int for value in roll_bounds)
                 or not -(2**31) <= roll_bounds[0] < roll_bounds[1] < 2**31
             ):
@@ -116,15 +117,19 @@ def check_holospim_host(layers: Sequence[dict], *, force: bool = False) -> None:
         if scale is None and bounds is None:
             continue
         if (
-            type(scale) not in (int, float) or not math.isfinite(scale) or scale == 0
-            or not isinstance(bounds, (tuple, list)) or len(bounds) != 2
+            type(scale) not in (int, float)
+            or not math.isfinite(scale)
+            or scale == 0
+            or not isinstance(bounds, (tuple, list))
+            or len(bounds) != 2
             or any(type(value) is not int for value in bounds)
             or not -3600 <= bounds[0] < bounds[1] <= 3600
         ):
             problems.append(f"{field} requires a signed X28 scale and angular bounds")
             continue
         if (
-            not isinstance(args, dict) or args.get("require-holospim-panel") is not True
+            not isinstance(args, dict)
+            or args.get("require-holospim-panel") is not True
             or args.get("x28-jog-bounds-tenths") not in (tuple(bounds), list(bounds))
         ):
             problems.append(f"{field} X28 bounds must match its HoloSPIM MCU service")
@@ -250,7 +255,8 @@ def run_profile(argv: Sequence[str]) -> int:
     base = profile or profiles / filename
     try:
         read_base = (
-            read_holospim_profile if options.instrument == "holospim"
+            read_holospim_profile
+            if options.instrument == "holospim"
             else read_arh_profile
         )
         layers = [

@@ -28,29 +28,66 @@ def build_tiled_preview(calibration: dict, recipe: dict) -> dict:
     anchor_grid = recipe.get("anchor_grid", [0, 0])
     if len(anchor_grid) != 2:
         raise ValueError("anchor_grid requires row and column")
-    anchor_grid = [_integer(n, 0, bound - 1, "anchor_grid")
-                   for n, bound in zip(anchor_grid, (rows, columns), strict=True)]
+    anchor_grid = [
+        _integer(n, 0, bound - 1, "anchor_grid")
+        for n, bound in zip(anchor_grid, (rows, columns), strict=True)
+    ]
     fields = []
     for row in range(rows):
         order = range(columns) if row % 2 == 0 else reversed(range(columns))
         for column in order:
             offset = (np.array([row, column]) - anchor_grid) * pitch
-            fields.append((f"tile-{row}{column}", [row, column], zero + np.r_[offset, offset @ slope]))
+            fields.append(
+                (
+                    f"tile-{row}{column}",
+                    [row, column],
+                    zero + np.r_[offset, offset @ slope],
+                )
+            )
     return build_acquisition_preview(calibration, recipe, zero, anchor_grid, fields)
 
 
-def tiled_reorientation_preview_plan(calibration_path: str, recipe_path: str, output_path: str) -> MsgGenerator[str]:
+def tiled_reorientation_preview_plan(
+    calibration_path: str, recipe_path: str, output_path: str
+) -> MsgGenerator[str]:
     """Save specimen-fixed tile targets for the external ARH simulator."""
-    return (yield from save_acquisition_preview(calibration_path, recipe_path, output_path,
-                                              build_tiled_preview, "arh_preview_tiled_reorientation"))
+    return (
+        yield from save_acquisition_preview(
+            calibration_path,
+            recipe_path,
+            output_path,
+            build_tiled_preview,
+            "arh_preview_tiled_reorientation",
+        )
+    )
 
 
 def tiled_reorientation_capture_plan(
-    stage, camera, mcu, light, wheel, preview_path: str, simulator_review_path: str,
-    output_dir: str, confirm_exclusive_camera: bool, *, workcell_photo=None,
+    stage,
+    camera,
+    mcu,
+    light,
+    wheel,
+    preview_path: str,
+    simulator_review_path: str,
+    output_dir: str,
+    confirm_exclusive_camera: bool,
+    *,
+    workcell_photo=None,
 ) -> MsgGenerator[str]:
     """Acquire an externally reviewed tiled grid."""
-    return (yield from reorientation_capture_plan(
-        stage, camera, mcu, light, wheel, preview_path, simulator_review_path, output_dir,
-        confirm_exclusive_camera, plan_name="arh_acquire_tiled_reorientation", workcell_photo=workcell_photo,
-    ))
+    return (
+        yield from reorientation_capture_plan(
+            stage,
+            camera,
+            mcu,
+            light,
+            wheel,
+            preview_path,
+            simulator_review_path,
+            output_dir,
+            confirm_exclusive_camera,
+            plan_name="arh_acquire_tiled_reorientation",
+            workcell_photo=workcell_photo,
+        )
+    )

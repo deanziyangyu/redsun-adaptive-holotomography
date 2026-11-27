@@ -136,12 +136,14 @@ async def test_spinnaker_service_supports_the_same_automatic_stack(tmp_path, cas
             pass
 
     fake_camera = NativeCamera()
-    fake_camera.properties.update({
-        "TriggerMode": "Off" if case == "wrong-trigger" else "On",
-        "TriggerSelector": "FrameStart",
-        "TriggerSource": "Line0",
-        "TriggerActivation": "FallingEdge",
-    })
+    fake_camera.properties.update(
+        {
+            "TriggerMode": "Off" if case == "wrong-trigger" else "On",
+            "TriggerSelector": "FrameStart",
+            "TriggerSource": "Line0",
+            "TriggerActivation": "FallingEdge",
+        }
+    )
 
     class Port(AutoShotFakePort):
         async def write(self, data):
@@ -174,12 +176,21 @@ async def test_spinnaker_service_supports_the_same_automatic_stack(tmp_path, cas
         await asyncio.wait_for(asyncio.gather(camera.connect(), owner.connect()), 10)
         if case in ("presenter", "wrong-trigger"):
             presenter = HolospimPresenter(
-                "test", x28_bounds_tenths=(-36, 36), enable_x28_triggered_stack=True,
+                "test",
+                x28_bounds_tenths=(-36, 36),
+                enable_x28_triggered_stack=True,
             )
             plan = presenter.x28_triggered_stack(
-                owner, camera, Esp300Stage("UNUSED:", name="survey"),
+                owner,
+                camera,
+                Esp300Stage("UNUSED:", name="survey"),
                 PvaRotationMotor("UNUSED:", name="rotation"),
-                0, 18, 2, "green", 5, confirm_setup=True,
+                0,
+                18,
+                2,
+                "green",
+                5,
+                confirm_setup=True,
             )
             events = []
             future = RunEngine({})(plan, {"event": lambda _, doc: events.append(doc)})
@@ -191,7 +202,8 @@ async def test_spinnaker_service_supports_the_same_automatic_stack(tmp_path, cas
                 await asyncio.wait_for(asyncio.wrap_future(future), 20)
                 record = events[0]["data"]
                 assert record == {
-                    "attempted_pulses": 2, "stored_frames": 2,
+                    "attempted_pulses": 2,
+                    "stored_frames": 2,
                     "camera_frame_count_delta": 2,
                 }
                 assert port.commands[-2:] == ["00", "c0"]

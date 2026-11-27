@@ -196,7 +196,9 @@ class UnifiedMcu:
             raise ValueError("line timeout must be positive")
         self._port = port
         self._line_timeout_s = line_timeout_s
-        self._dynamic = DynamicPatternLink(self._write, self._line, self._dynamic_cleanup, line_timeout_s)
+        self._dynamic = DynamicPatternLink(
+            self._write, self._line, self._dynamic_cleanup, line_timeout_s
+        )
         self._operation = asyncio.Lock()
         self._write_lock = asyncio.Lock()
         self._identified = False
@@ -272,20 +274,29 @@ class UnifiedMcu:
     ) -> None:
         """Run a stationary recipe, counting frames only after snap returns."""
         patterns = tuple(patterns)
-        if not 1 <= len(patterns) <= 64 or type(repeats) is not int or not 1 <= repeats <= 32:
+        if (
+            not 1 <= len(patterns) <= 64
+            or type(repeats) is not int
+            or not 1 <= repeats <= 32
+        ):
             raise ValueError("expected 1..64 steps and 1..32 repeats")
         if camera_exclusive is not True or illumination_ready is not True:
             raise ValueError("exclusive camera and illumination readiness required")
         if not 0 < snap_timeout_s < 30:
-            raise ValueError("snap timeout must be positive and below the firmware lease")
+            raise ValueError(
+                "snap timeout must be positive and below the firmware lease"
+            )
         self._admit()
         async with self._operation:
             await self._dynamic.capabilities()
             for pattern in dict.fromkeys(patterns):
                 if (
-                    type(pattern.slot) is not int or not 1 <= pattern.slot <= 5
-                    or type(pattern.generation) is not int or not 1 <= pattern.generation <= 0xFFFFFFFF
-                    or type(pattern.crc32) is not int or not 0 <= pattern.crc32 <= 0xFFFFFFFF
+                    type(pattern.slot) is not int
+                    or not 1 <= pattern.slot <= 5
+                    or type(pattern.generation) is not int
+                    or not 1 <= pattern.generation <= 0xFFFFFFFF
+                    or type(pattern.crc32) is not int
+                    or not 0 <= pattern.crc32 <= 0xFFFFFFFF
                 ):
                     raise ValueError("invalid dynamic pattern receipt")
                 await self._exchange(
@@ -302,20 +313,26 @@ class UnifiedMcu:
                 for index, pattern in enumerate(patterns):
                     await self._dynamic.exchange(
                         f"DPSTEP {run} {index} {pattern.slot} {pattern.generation}",
-                        f"DPSTEP {run} {index}", replay,
+                        f"DPSTEP {run} {index}",
+                        replay,
                     )
-                await self._dynamic.exchange(f"DPARM {run}", f"DPARM {run} {total}", replay)
+                await self._dynamic.exchange(
+                    f"DPARM {run}", f"DPARM {run} {total}", replay
+                )
                 for ordinal in range(total):
                     pattern = patterns[ordinal % len(patterns)]
                     token = ordinal + 1
                     await self._dynamic.exchange(
                         f"DPNEXT {run} {ordinal}",
-                        f"DPREADY {run} {ordinal} {pattern.slot} {pattern.generation} {token}",
+                        f"DPREADY {run} {ordinal} {pattern.slot} "
+                        f"{pattern.generation} {token}",
                         replay,
                     )
                     await asyncio.wait_for(snap(ordinal, pattern), snap_timeout_s)
                     await self._dynamic.exchange(
-                        f"DPACK {run} {ordinal} {token}", f"DPACK {run} {ordinal} {token}", replay
+                        f"DPACK {run} {ordinal} {token}",
+                        f"DPACK {run} {ordinal} {token}",
+                        replay,
                     )
                 await self._dynamic.exchange(
                     f"DPSTATUS? {run}", f"DPSTATUS {run} 4 {total} 0", replay
@@ -354,11 +371,15 @@ class UnifiedMcu:
         while True:
             await self._exchange("zastate?", "ZA pending")
             reply = await self._line()
-            match = re.fullmatch(r"ZA state_verified=1 position_tenths_deg=(-?[0-9]{1,5})", reply)
+            match = re.fullmatch(
+                r"ZA state_verified=1 position_tenths_deg=(-?[0-9]{1,5})", reply
+            )
             if match is not None:
                 return int(match[1])
             if reply != "ZA state_verified=0":
-                raise UnifiedMcuError(f"Due did not verify a settled ZDT position: {reply!r}")
+                raise UnifiedMcuError(
+                    f"Due did not verify a settled ZDT position: {reply!r}"
+                )
             # A rejected verification emits a second line with diagnostic frame data.
             try:
                 diagnostic = await self._line(timeout_s=0.3)
@@ -366,7 +387,9 @@ class UnifiedMcu:
                 pass
             else:
                 if not diagnostic.startswith("ZA state_frame="):
-                    raise UnifiedMcuError(f"Unexpected Due verification diagnostic: {diagnostic!r}")
+                    raise UnifiedMcuError(
+                        f"Unexpected Due verification diagnostic: {diagnostic!r}"
+                    )
             if asyncio.get_running_loop().time() >= deadline:
                 raise UnifiedMcuError("Due ZDT did not settle in time")
             await asyncio.sleep(0.05)
@@ -375,7 +398,9 @@ class UnifiedMcu:
         """Read the Due's verified, settled ZDT position in tenths of a degree."""
         self._admit()
         if not self._due:
-            raise UnifiedMcuError("The checked Due position query requires a Due endpoint")
+            raise UnifiedMcuError(
+                "The checked Due position query requires a Due endpoint"
+            )
         async with self._operation:
             return await self._due_position()
 
@@ -469,10 +494,9 @@ class UnifiedMcu:
                         stationary_since = None
                         while True:
                             last_state = await self._read_bounded_x_state(lower, upper)
-                            if (
-                                self._x_stationary(last_state)
-                                and last_state.matches_point_target(target)
-                            ):
+                            if self._x_stationary(
+                                last_state
+                            ) and last_state.matches_point_target(target):
                                 now = asyncio.get_running_loop().time()
                                 if stationary_since is None:
                                     stationary_since = now
@@ -750,16 +774,23 @@ class UnifiedMcu:
             raise ValueError("shots per plane must be 1..64")
         if not 0 < snap_timeout_s < 30:
             raise ValueError("snap timeout must be positive and below firmware timeout")
-        if shot_intensity is not None and (type(shot_intensity) is not int or not 0 <= shot_intensity <= 255):
+        if shot_intensity is not None and (
+            type(shot_intensity) is not int or not 0 <= shot_intensity <= 255
+        ):
             raise ValueError("Shot intensity must be a byte")
         if pattern_intensities is not None and (
-            shot_intensity is not None or any(
-                type(pattern) is not int or not 1 <= pattern <= 5
-                or type(value) is not int or not 0 <= value <= 255
+            shot_intensity is not None
+            or any(
+                type(pattern) is not int
+                or not 1 <= pattern <= 5
+                or type(value) is not int
+                or not 0 <= value <= 255
                 for pattern, value in pattern_intensities.items()
             )
         ):
-            raise ValueError("Provide a byte intensity per pattern or one common intensity")
+            raise ValueError(
+                "Provide a byte intensity per pattern or one common intensity"
+            )
         patterns = tuple(patterns)
         if len(patterns) != definition.count * shots_per_plane or any(
             type(value) is not int or not 1 <= value <= 5 for value in patterns
@@ -795,9 +826,15 @@ class UnifiedMcu:
                 for index, pattern in enumerate(patterns):
                     plane = index // shots_per_plane
                     target = definition.first + definition.step * plane
-                    intensity = shot_intensity if pattern_intensities is None else pattern_intensities.get(pattern)
+                    intensity = (
+                        shot_intensity
+                        if pattern_intensities is None
+                        else pattern_intensities.get(pattern)
+                    )
                     intensity_suffix = "" if intensity is None else f" {intensity}"
-                    await self._write(f"SHOT {definition.run_id} {index} {pattern}{intensity_suffix}")
+                    await self._write(
+                        f"SHOT {definition.run_id} {index} {pattern}{intensity_suffix}"
+                    )
                     event = await self._line(timeout_s=9.0)
                     if (
                         event

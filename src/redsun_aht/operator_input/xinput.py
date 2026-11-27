@@ -63,7 +63,10 @@ class ControllerState:
             for v in (self.left_x, self.left_y, self.right_x, self.right_y)
         ):
             raise ValueError("sticks must be signed 16-bit integers")
-        if any(type(v) is not int or not 0 <= v <= 255 for v in (self.left_trigger, self.right_trigger)):
+        if any(
+            type(v) is not int or not 0 <= v <= 255
+            for v in (self.left_trigger, self.right_trigger)
+        ):
             raise ValueError("triggers must be 8-bit integers")
 
 
@@ -138,9 +141,15 @@ class XInputPoller:
         if self._get_state(self.index, ctypes.byref(state)) != 0:
             return None
         pad = state.gamepad
-        return ControllerState(int(pad.buttons), int(pad.left_x), int(pad.left_y),
-                               int(pad.right_x), int(pad.right_y),
-                               int(pad.left_trigger), int(pad.right_trigger))
+        return ControllerState(
+            int(pad.buttons),
+            int(pad.left_x),
+            int(pad.left_y),
+            int(pad.right_x),
+            int(pad.right_y),
+            int(pad.left_trigger),
+            int(pad.right_trigger),
+        )
 
 
 class SurveyController:

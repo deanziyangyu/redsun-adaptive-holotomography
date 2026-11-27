@@ -644,9 +644,12 @@ class UnifiedMcuController(Controller):  # type: ignore[misc]
                         ) from None
                     raise
                 await self.x_move_result.update(
-                    json.dumps({
-                        "request_id": request["request_id"], "state": asdict(state),
-                    })
+                    json.dumps(
+                        {
+                            "request_id": request["request_id"],
+                            "state": asdict(state),
+                        }
+                    )
                 )
             finally:
                 if not move.done():
@@ -807,8 +810,13 @@ def main(argv: list[str] | None = None) -> int:
         action="store_true",
         help="require 91-pixel intensity and dynamic pattern banks",
     )
-    parser.add_argument("--x28-jog-bounds-tenths", nargs=2, type=int,
-                        metavar=("MIN", "MAX"), help="commissioned X28 jog range")
+    parser.add_argument(
+        "--x28-jog-bounds-tenths",
+        nargs=2,
+        type=int,
+        metavar=("MIN", "MAX"),
+        help="commissioned X28 jog range",
+    )
     options = parser.parse_args(argv)
     x28_bounds = options.x28_jog_bounds_tenths
     if x28_bounds is not None and (

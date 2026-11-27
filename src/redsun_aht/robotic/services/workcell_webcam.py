@@ -4,16 +4,17 @@ from __future__ import annotations
 
 import argparse
 import asyncio
+import contextlib
 import json
 import math
 import sys
 import time
 from dataclasses import dataclass
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from pathlib import Path
 from uuid import uuid4
 
-from fastcs.attributes import AttrR, AttrW, AttributeIO, AttributeIORef
+from fastcs.attributes import AttributeIO, AttributeIORef, AttrR, AttrW
 from fastcs.controllers import Controller
 from fastcs.datatypes import Bool, String
 from redsun.services import configure_logging
@@ -23,16 +24,21 @@ from ._process import controller_id, identity_arguments, run, serve
 
 @dataclass
 class WebcamRef(AttributeIORef):
+    """Identify a workcell camera control action."""
+
     start: bool = False
     snap: bool = False
 
 
 class WebcamIO(AttributeIO[bool, WebcamRef]):
+    """Route capture and recording requests to the webcam controller."""
+
     def __init__(self, webcam: WorkcellWebcamController):
         super().__init__()
         self.webcam = webcam
 
     async def send(self, attr: AttrW[bool, WebcamRef], value: bool) -> None:
+        """Route a capture or recording request to the webcam controller."""
         if value:
             if attr.io_ref.snap:
                 task = await self.webcam.start_recording(still=True)
@@ -43,8 +49,18 @@ class WebcamIO(AttributeIO[bool, WebcamRef]):
                 await self.webcam.stop_recording()
 
 
-def record_clip(cv, source: int | str, backend: int, final: Path, fps: float,
-                duration: float, stop: Path, *, exposure=None, flip=None) -> int:
+def record_clip(
+    cv,
+    source: int | str,
+    backend: int,
+    final: Path,
+    fps: float,
+    duration: float,
+    stop: Path,
+    *,
+    exposure=None,
+    flip=None,
+) -> int:
     """Own one capture and writer, holding at most one frame at a time."""
     partial = final.with_suffix(".partial.avi")
     capture = cv.VideoCapture(source, backend)
@@ -65,24 +81,39 @@ def record_clip(cv, source: int | str, backend: int, final: Path, fps: float,
                 capture.grab()
         started = time.monotonic()
         limit = math.ceil(duration * fps)
-        while count < limit and not stop.exists() and time.monotonic() < started + duration:
+        while (
+            count < limit
+            and not stop.exists()
+            and time.monotonic() < started + duration
+        ):
             ok, frame = capture.read()
             if not ok:
                 if isinstance(source, str) and count:
                     break
                 raise RuntimeError("OpenCV could not read a workcell frame")
             height, width = frame.shape[:2]
-            if frame.ndim != 3 or frame.shape[2] != 3 or not (0 < width <= 1920 and 0 < height <= 1080):
-                raise RuntimeError("Workcell frames must be BGR and at most 1920 × 1080")
+            if (
+                frame.ndim != 3
+                or frame.shape[2] != 3
+                or not (0 < width <= 1920 and 0 < height <= 1080)
+            ):
+                raise RuntimeError(
+                    "Workcell frames must be BGR and at most 1920 \u00d7 1080"
+                )
             if writer is None:
                 if isinstance(source, int) and (width, height) != (1920, 1080):
                     raise RuntimeError(
-                        f"Workcell camera delivered {width}x{height}, expected 1920x1080"
+                        "Workcell camera delivered "
+                        f"{width}x{height}, expected 1920x1080"
                     )
                 shape = frame.shape
-                writer = cv.VideoWriter(str(partial), cv.VideoWriter_fourcc(*"MJPG"), fps, (width, height))
+                writer = cv.VideoWriter(
+                    str(partial), cv.VideoWriter_fourcc(*"MJPG"), fps, (width, height)
+                )
                 if not writer.isOpened():
-                    raise RuntimeError("OpenCV could not open the workcell recording file")
+                    raise RuntimeError(
+                        "OpenCV could not open the workcell recording file"
+                    )
             if frame.shape != shape:
                 raise RuntimeError("Workcell frame layout changed during recording")
             writer.write(cv.flip(frame, flip) if flip is not None else frame)
@@ -105,8 +136,19 @@ def record_clip(cv, source: int | str, backend: int, final: Path, fps: float,
 
 
 class WorkcellWebcamController(Controller):
-    def __init__(self, source: int | str, backend: int, directory: Path,
-                 *, fps: float, duration: float, exposure=None, flip=None):
+    """Capture workcell images and manage the recording subprocess."""
+
+    def __init__(
+        self,
+        source: int | str,
+        backend: int,
+        directory: Path,
+        *,
+        fps: float,
+        duration: float,
+        exposure=None,
+        flip=None,
+    ):
         self._source = source
         self._backend = backend
         self._directory = directory
@@ -125,10 +167,11 @@ class WorkcellWebcamController(Controller):
         self.status = AttrR(String(), initial_value=json.dumps({"state": "idle"}))
 
     async def start_recording(self, *, still: bool = False) -> asyncio.Task[None]:
+        """Start a bounded workcell recording subprocess."""
         if self._closing or (self._task is not None and not self._task.done()):
             raise RuntimeError("Workcell recorder is busy or closing")
         self._directory.mkdir(parents=True, exist_ok=True)
-        stem = datetime.now(timezone.utc).strftime("workcell-%Y%m%dT%H%M%SZ-") + uuid4().hex
+        stem = datetime.now(UTC).strftime("workcell-%Y%m%dT%H%M%SZ-") + uuid4().hex
         final = self._directory / (stem + (".png" if still else ".avi"))
         self._stop = final.with_suffix(".stop")
         self._task = asyncio.create_task(self._record(final, self._stop))
@@ -136,21 +179,34 @@ class WorkcellWebcamController(Controller):
 
     async def _record(self, path: Path, stop: Path) -> None:
         still = path.suffix == ".png"
-        await self.status.update(json.dumps({"state": "snapping" if still else "recording"}))
+        await self.status.update(
+            json.dumps({"state": "snapping" if still else "recording"})
+        )
         process = None
         try:
             process = await asyncio.create_subprocess_exec(
-                sys.executable, "-m", "redsun_aht.robotic.services.workcell_webcam",
-                "--record-worker", json.dumps(self._source), str(self._backend),
-                str(path), str(self._fps), str(self._duration), str(stop),
-                json.dumps(self._exposure), json.dumps(self._flip),
-                stdin=asyncio.subprocess.DEVNULL, stdout=asyncio.subprocess.PIPE,
+                sys.executable,
+                "-m",
+                "redsun_aht.robotic.services.workcell_webcam",
+                "--record-worker",
+                json.dumps(self._source),
+                str(self._backend),
+                str(path),
+                str(self._fps),
+                str(self._duration),
+                str(stop),
+                json.dumps(self._exposure),
+                json.dumps(self._flip),
+                stdin=asyncio.subprocess.DEVNULL,
+                stdout=asyncio.subprocess.PIPE,
             )
             self._process = process
             async with asyncio.timeout(8 if still else self._duration + 8):
                 output, _ = await process.communicate()
             if not output:
-                raise RuntimeError(f"Workcell recording worker exited with code {process.returncode}")
+                raise RuntimeError(
+                    f"Workcell recording worker exited with code {process.returncode}"
+                )
             result = json.loads(output)
             if process.returncode:
                 raise RuntimeError(result["error"])
@@ -162,10 +218,8 @@ class WorkcellWebcamController(Controller):
             status = {"state": "complete", "path": str(path), "frames": count}
         finally:
             if process is not None and process.returncode is None:
-                try:
+                with contextlib.suppress(ProcessLookupError):
                     process.kill()
-                except ProcessLookupError:
-                    pass
                 await process.communicate()
             path.with_suffix(f".partial{path.suffix}").unlink(missing_ok=True)
             stop.unlink(missing_ok=True)
@@ -173,6 +227,7 @@ class WorkcellWebcamController(Controller):
         await self.status.update(json.dumps(status))
 
     async def stop_recording(self) -> None:
+        """Stop the current workcell recording and update its status."""
         task = self._task
         if task is None or task.done():
             return
@@ -182,13 +237,12 @@ class WorkcellWebcamController(Controller):
         except TimeoutError:
             process = self._process
             if process is not None and process.returncode is None:
-                try:
+                with contextlib.suppress(ProcessLookupError):
                     process.kill()
-                except ProcessLookupError:
-                    pass
             await asyncio.shield(task)
 
     async def disconnect(self) -> None:
+        """Stop recording and release the webcam controller."""
         self._closing = True
         try:
             await self.stop_recording()
@@ -197,6 +251,7 @@ class WorkcellWebcamController(Controller):
 
 
 def main(argv=None) -> int:
+    """Start the workcell webcam FastCS service."""
     parser = argparse.ArgumentParser(description=__doc__)
     source = parser.add_mutually_exclusive_group(required=True)
     source.add_argument("--camera-index", type=int)
@@ -204,19 +259,28 @@ def main(argv=None) -> int:
     parser.add_argument("--backend", choices=("any", "dshow", "msmf"), default="any")
     parser.add_argument("--output-dir", required=True, type=Path)
     parser.add_argument("--fps", type=float, default=10)
-    parser.add_argument("--exposure", type=float, help="OpenCV backend-specific exposure value")
+    parser.add_argument(
+        "--exposure", type=float, help="OpenCV backend-specific exposure value"
+    )
     parser.add_argument("--h-flip", action="store_true")
     parser.add_argument("--v-flip", action="store_true")
-    parser.add_argument("--duration", type=float, default=60, help="Maximum clip duration in seconds")
+    parser.add_argument(
+        "--duration", type=float, default=60, help="Maximum clip duration in seconds"
+    )
     identity_arguments(parser, "workcell-webcam")
     options = parser.parse_args(argv)
     if options.exposure is not None and (
         options.camera_index is None or not math.isfinite(options.exposure)
     ):
         parser.error("Exposure requires a live camera and a finite value")
-    if (not 1 <= options.fps <= 30 or not 0.1 <= options.duration <= 600
-            or (options.camera_index is not None and options.camera_index < 0)):
-        parser.error("Use 1–30 fps, 0.1–600 seconds and a nonnegative camera index")
+    if (
+        not 1 <= options.fps <= 30
+        or not 0.1 <= options.duration <= 600
+        or (options.camera_index is not None and options.camera_index < 0)
+    ):
+        parser.error(
+            "Use 1\u201330 fps, 0.1\u2013600 seconds and a nonnegative camera index"
+        )
     if options.replay_file is not None and not options.replay_file.is_file():
         parser.error("Replay input must be an existing local video file")
     try:
@@ -224,13 +288,24 @@ def main(argv=None) -> int:
     except ImportError:
         parser.error("Install the camera-webcam extra to use the workcell recorder")
     configure_logging()
-    backend = {"any": cv2.CAP_ANY, "dshow": cv2.CAP_DSHOW, "msmf": cv2.CAP_MSMF}[options.backend]
-    video_source = options.camera_index if options.replay_file is None else str(options.replay_file.resolve())
+    backend = {"any": cv2.CAP_ANY, "dshow": cv2.CAP_DSHOW, "msmf": cv2.CAP_MSMF}[
+        options.backend
+    ]
+    video_source = (
+        options.camera_index
+        if options.replay_file is None
+        else str(options.replay_file.resolve())
+    )
     controller = WorkcellWebcamController(
-        video_source, backend, options.output_dir.resolve(),
-        fps=options.fps, duration=options.duration,
+        video_source,
+        backend,
+        options.output_dir.resolve(),
+        fps=options.fps,
+        duration=options.duration,
         exposure=options.exposure,
-        flip=(-1 if options.v_flip else 1) if options.h_flip else (0 if options.v_flip else None),
+        flip=(-1 if options.v_flip else 1)
+        if options.h_flip
+        else (0 if options.v_flip else None),
     )
 
     async def run_service():
@@ -242,8 +317,16 @@ def main(argv=None) -> int:
     return run(run_service())
 
 
-def _record_worker(source: str, backend: str, output: str, fps: str, duration: str,
-                   stop: str, exposure_json: str = "null", flip_json: str = "null") -> int:
+def _record_worker(
+    source: str,
+    backend: str,
+    output: str,
+    fps: str,
+    duration: str,
+    stop: str,
+    exposure_json: str = "null",
+    flip_json: str = "null",
+) -> int:
     try:
         import cv2
 
@@ -256,24 +339,43 @@ def _record_worker(source: str, backend: str, output: str, fps: str, duration: s
             partial = path.with_suffix(".partial.png")
             try:
                 if not capture.isOpened():
-                    raise RuntimeError("OpenCV could not open the workcell video source")
+                    raise RuntimeError(
+                        "OpenCV could not open the workcell video source"
+                    )
                 if isinstance(video_source, int):
                     if int(backend) == cv2.CAP_DSHOW:
-                        capture.set(cv2.CAP_PROP_FOURCC, cv2.VideoWriter_fourcc(*"MJPG"))
+                        capture.set(
+                            cv2.CAP_PROP_FOURCC, cv2.VideoWriter_fourcc(*"MJPG")
+                        )
                     capture.set(cv2.CAP_PROP_FRAME_WIDTH, 1920)
                     capture.set(cv2.CAP_PROP_FRAME_HEIGHT, 1080)
-                    if exposure is not None and not capture.set(cv2.CAP_PROP_EXPOSURE, exposure):
-                        raise RuntimeError("Workcell camera rejected the requested exposure")
+                    if exposure is not None and not capture.set(
+                        cv2.CAP_PROP_EXPOSURE, exposure
+                    ):
+                        raise RuntimeError(
+                            "Workcell camera rejected the requested exposure"
+                        )
                     for _ in range(7):
                         capture.grab()
                 ok, frame = capture.read()
                 if not ok or frame is None:
                     raise RuntimeError("OpenCV could not read a workcell still frame")
                 if isinstance(video_source, int) and frame.shape[:2] != (1080, 1920):
-                    raise RuntimeError("Workcell still capture did not deliver 1920x1080")
-                if frame.ndim != 3 or frame.shape[2] != 3 or frame.shape[0] > 1080 or frame.shape[1] > 1920:
-                    raise RuntimeError("Workcell still must be BGR and at most 1920 × 1080")
-                if not cv2.imwrite(str(partial), cv2.flip(frame, flip) if flip is not None else frame):
+                    raise RuntimeError(
+                        "Workcell still capture did not deliver 1920x1080"
+                    )
+                if (
+                    frame.ndim != 3
+                    or frame.shape[2] != 3
+                    or frame.shape[0] > 1080
+                    or frame.shape[1] > 1920
+                ):
+                    raise RuntimeError(
+                        "Workcell still must be BGR and at most 1920 \u00d7 1080"
+                    )
+                if not cv2.imwrite(
+                    str(partial), cv2.flip(frame, flip) if flip is not None else frame
+                ):
                     raise RuntimeError("OpenCV could not write the workcell still")
                 partial.replace(path)
                 count = 1
@@ -282,8 +384,15 @@ def _record_worker(source: str, backend: str, output: str, fps: str, duration: s
                 partial.unlink(missing_ok=True)
         else:
             count = record_clip(
-                cv2, video_source, int(backend), path, float(fps), float(duration), Path(stop),
-                exposure=exposure, flip=flip,
+                cv2,
+                video_source,
+                int(backend),
+                path,
+                float(fps),
+                float(duration),
+                Path(stop),
+                exposure=exposure,
+                flip=flip,
             )
     except Exception as error:
         print(json.dumps({"error": str(error)}), flush=True)

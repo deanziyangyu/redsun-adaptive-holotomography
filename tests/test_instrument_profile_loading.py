@@ -200,13 +200,15 @@ def test_holospim_operator_plan_targets_only_the_profile_mcu(tmp_path):
             read_instrument_profile(path),
             {
                 "storage": {"base_dir": str(tmp_path)},
-                "devices": {"mcu": {
-                    "plugin_name": "redsun-aht",
-                    "plugin_id": "unified-mcu",
-                    "service": "mcu_service",
-                    "x28_um_per_turn": -1000,
-                    "x28_jog_bounds_tenths": [-36, 36],
-                }},
+                "devices": {
+                    "mcu": {
+                        "plugin_name": "redsun-aht",
+                        "plugin_id": "unified-mcu",
+                        "service": "mcu_service",
+                        "x28_um_per_turn": -1000,
+                        "x28_jog_bounds_tenths": [-36, 36],
+                    }
+                },
                 "presenters": {
                     "holospim_ctrl": {
                         "x28_bounds_tenths": [-180, 180],
@@ -265,11 +267,21 @@ def test_holospim_operator_plan_targets_only_the_profile_mcu(tmp_path):
         ] == [
             "all_off",
             "all_off",
-            {"Channel": 1, "Frequency (MHz)": 112.28, "Maximum intensity (dB)": 1750,
-             "Power (% of max)": 100, "State": 1},
+            {
+                "Channel": 1,
+                "Frequency (MHz)": 112.28,
+                "Maximum intensity (dB)": 1750,
+                "Power (% of max)": 100,
+                "State": 1,
+            },
             "all_off",
-            {"Channel": 1, "Frequency (MHz)": 92.63, "Maximum intensity (dB)": 1900,
-             "Power (% of max)": 100, "State": 1},
+            {
+                "Channel": 1,
+                "Frequency (MHz)": 92.63,
+                "Maximum intensity (dB)": 1900,
+                "Power (% of max)": 100,
+                "State": 1,
+            },
         ]
         starts = []
         rotation = session.devices["rotation"]
@@ -326,7 +338,8 @@ def test_holospim_live_roll_jog_requires_service_bounds():
         "plugin_id": "unified-mcu",
         "prefix": "SYNTHETIC:",
         "args": {
-            "prefix": "SYNTHETIC:", "port": "SYNTHETIC",
+            "prefix": "SYNTHETIC:",
+            "port": "SYNTHETIC",
             "require-holospim-panel": True,
         },
     }

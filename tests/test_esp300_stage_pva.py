@@ -81,9 +81,12 @@ async def test_xyz_positioner_publishes_bounds_and_routes_moves_through_one_owne
             "z": 7,
         }
         for target in (8, 0):
-            await asyncio.wait_for(asyncio.wrap_future(
-                RunEngine({})(bps.abs_set(stage.axis["z"], target, wait=True))
-            ), 10)
+            await asyncio.wait_for(
+                asyncio.wrap_future(
+                    RunEngine({})(bps.abs_set(stage.axis["z"], target, wait=True))
+                ),
+                10,
+            )
         assert (await stage.axis["z"].locate())["readback"] == 0
         assert [command for command in port.writes if not command.endswith("?")] == [
             "1PA0.005",
