@@ -337,6 +337,7 @@ class DetectorView(QtWidgets.QWidget, Loggable):
     sends a region to the camera, as a property change like any other.
     """
 
+    title = "Detector"
     placement: Placement = Dock("right")
 
     sig_property_changed = Signal(str, str, object)

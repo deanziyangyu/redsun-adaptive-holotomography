@@ -147,6 +147,7 @@ install_missing_device_control()
 class AcquisitionView(_BuiltinAcquisitionView):
     """Acquisition view with the optional live phase mode selector."""
 
+    title = "Acquisition"
     sig_phase_mode_requested = Signal(str)
     phase_mode_changed = QtCore.Signal(object)
 

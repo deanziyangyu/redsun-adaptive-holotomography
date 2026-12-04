@@ -56,6 +56,7 @@ centering and metric rotary-axis fitting use separate experiment workflows.
 Recipe → extent preview → simulator review → DPC extent capture → extent.json
 Recipe + extent.json → probe preview → simulator review → corner ZDT stacks
                                               → paired roll/pitch fit + combined-pose holdout
+Saved probe capture → RedSun worker process → fit report → RunEngine writes JSON
 Workspace receipts → dependency check → Roll/pitch workflow layer
 ```
 
@@ -93,7 +94,8 @@ Use a fresh workspace directory. Create `recipe.json` with schema
    residual. Three noncollinear heights fit a plane. A fourth supplies a
    residual check. The fitted count correction is a candidate for separate
    review. Use `arh_fit_roll_pitch_calibration` to rerun the fit from a
-   complete saved capture.
+   complete saved capture. The ARH session runs the refit in one RedSun-managed
+   worker process. The RunEngine writes a new report after the worker returns.
 
 Run `arh_roll_pitch_workflow` on the workspace at any step. It verifies
 the artifact dependencies, writes `workflow.json`, and updates the

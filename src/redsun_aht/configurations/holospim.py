@@ -42,6 +42,8 @@ from .wiring import (
 class HolospimPositionerView(PositionerView):
     """Route foreground Xbox jogs to the configured Positioner axes."""
 
+    title = "Positioner"
+
     def configure_jog(self, targets: dict[str, tuple[str, str]]) -> None:
         """Start polling for the discovered jog axes."""
         try:

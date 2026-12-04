@@ -14,6 +14,7 @@ from redsun_aht.presenter.holospim import LaserPreset
 class HolospimControls(QtW.QWidget):
     """AA AOTF presets, RF settings and service readback."""
 
+    title = "Hardware"
     placement = Dock("right", group="holospim-controls")
     sig_launch = Signal(str, dict)
 
@@ -21,7 +22,7 @@ class HolospimControls(QtW.QWidget):
         super().__init__(parent)
         self.name = name
         self.setObjectName(name)
-        self.setWindowTitle("Hardware")
+        self.setWindowTitle(self.title)
         self._available = False
         self._active_plan = None
         self._requested_plan = None

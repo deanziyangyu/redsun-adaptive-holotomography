@@ -18,6 +18,7 @@ class ArhControls(QtW.QWidget):
 
     sig_launch = Signal(str, dict)
     sig_led_map_uploaded = Signal(str, tuple)
+    title = "Hardware"
     placement: Placement = Dock("right", group="arh-controls")
 
     def __init__(self, name: str, parent: QtW.QWidget) -> None:

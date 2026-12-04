@@ -316,8 +316,13 @@ def finish_extent(capture_path):
     return str(output)
 
 
-def fit_roll_pitch_capture(capture_path, output_path):
+def fit_roll_pitch_capture(capture_path: str | Path, output_path: str | Path) -> str:
     """Fit the roll and pitch response from a saved corner capture."""
+    return write_roll_pitch_report(output_path, compute_roll_pitch_report(capture_path))
+
+
+def compute_roll_pitch_report(capture_path: str | Path) -> dict[str, object]:
+    """Verify a saved corner capture and compute its fit report."""
     from redsun_aht.plans.roll_pitch_fit import fit_response
 
     capture, preview, checksum = _verified_capture(capture_path, PROBES)
@@ -331,6 +336,11 @@ def fit_roll_pitch_capture(capture_path, output_path):
         z_coordinate="nominal_controller_um",
         degrees_per_count=DEG_PER_COUNT,
     )
+    return report
+
+
+def write_roll_pitch_report(output_path: str | Path, report: dict[str, object]) -> str:
+    """Write a new report, refusing to overwrite an existing result."""
     with Path(output_path).open("x", encoding="utf-8") as stream:
         json.dump(report, stream, indent=2, allow_nan=False)
         stream.write("\n")

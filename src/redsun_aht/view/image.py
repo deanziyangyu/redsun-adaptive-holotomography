@@ -511,6 +511,7 @@ class ImageView(QtWidgets.QWidget, Loggable):
     follows the region the camera reads.
     """
 
+    title = "Images"
     placement: Placement = Central()
 
     sig_roi_drawn = Signal(str, object)

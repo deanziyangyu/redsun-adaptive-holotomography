@@ -13,6 +13,7 @@ from redsun_aht.presenter.led_patterns import draw_pattern
 class LedPatternView(QtWidgets.QWidget):
     """Display indexed LED maps and let the operator select a pattern."""
 
+    title = "LED Pattern Preview"
     placement = Dock("right", group="led-pattern-preview")
     sig_load = Signal(str)
     sig_select = Signal(str)
@@ -24,7 +25,7 @@ class LedPatternView(QtWidgets.QWidget):
 
         self.name = name
         self.setObjectName(name)
-        self.setWindowTitle("LED Pattern Preview")
+        self.setWindowTitle(self.title)
         self.setMinimumWidth(360)
         self._figure = Figure(figsize=(4.8, 4.2), layout="none")
         self._canvas = FigureCanvasQTAgg(self._figure)

@@ -11,7 +11,16 @@ from typing import TYPE_CHECKING, Annotated, ClassVar, NoReturn
 
 # Redsun resolves the session declarations at runtime.
 from qtpy import QtCore, QtWidgets
-from redsun import AsHook, AsPresenter, AsView, Link, Serves, links_between, slot
+from redsun import (
+    AsHook,
+    AsPresenter,
+    AsView,
+    Declare,
+    Link,
+    Serves,
+    links_between,
+    slot,
+)
 from redsun.aio import run_coro
 from redsun.presenter import PositionerPresenter  # noqa: TC002
 from redsun.qt import Dock, QtHook, QtSession
@@ -61,6 +70,7 @@ if TYPE_CHECKING:
 class ArhPositionerView(PositionerView):
     """Display the LX4000 focus axis as F while retaining its Z device key."""
 
+    title = "Positioner"
     placement = Dock("right", group="arh-controls")
 
     def configure_live_jog(self, device: str | None, zdt_device: str | None) -> None:
@@ -158,7 +168,7 @@ class ArhSession(QtSession):
     napari: Annotated[AsHook[NapariApplication], Serves(QtHook.CREATE_APPLICATION)]
     napari_style: Annotated[AsHook[NapariStyle], Serves(QtHook.CONFIGURE_APPLICATION)]
     det_ctrl: AsPresenter[DetectorPresenter]
-    arh_ctrl: AsPresenter[ArhPresenter]
+    arh_ctrl: Annotated[AsPresenter[ArhPresenter], Declare(workers=1)]
     led_pattern_ctrl: AsPresenter[LedPatternPresenter]
     positioner_ctrl: AsPresenter[PositionerPresenter]
     acq_ctrl: AsPresenter[AcquisitionPresenter]

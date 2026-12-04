@@ -5,11 +5,14 @@ import json
 from pathlib import Path
 from threading import Event
 from types import SimpleNamespace as NS
+from typing import Annotated, ClassVar
 from unittest.mock import Mock
 
 import numpy as np
 import pytest
 from bluesky import RunEngine
+from redsun import AsPresenter, Declare, Session
+from redsun.compute import ProcessPool
 from redsun.presenter.plan_spec import create_plan_spec
 from test_arh_tiled_reorientation import Signal
 
@@ -285,6 +288,44 @@ def test_registered_roll_pitch_chain_runs_and_validates_dependency_hashes(
     refit = tmp_path / "refit.json"
     engine(plans[FIT_PLAN]["plan"](str(tmp_path / "probes/capture.json"), str(refit)))
     assert read(refit) == fit
+
+    class HeadlessRefitSession(Session):
+        config: ClassVar[dict[str, object]] = {
+            "session": "roll-pitch-refit",
+            "strict": True,
+            "presenters": {"arh_ctrl": {"include_due_plans": False}},
+        }
+        arh_ctrl: Annotated[AsPresenter[ArhPresenter], Declare(workers=1)]
+
+    session = HeadlessRefitSession(
+        {"storage": {"base_dir": str(tmp_path / "refit-session")}}
+    )
+    capture = tmp_path / "probes/capture.json"
+    managed_fit = tmp_path / "managed-fit.json"
+    try:
+        session.build()
+        assert session.pool_settings[ProcessPool, "arh_ctrl"].processes == 1
+        managed = session.presenters["arh_ctrl"]
+        assert isinstance(managed, ArhPresenter)
+        executor = managed._fit_executor
+        assert executor is not None
+        managed_plan = managed.plan_map()[FIT_PLAN]["plan"]
+        result = engine(managed_plan(str(capture), str(managed_fit)))
+        assert result.plan_result == str(managed_fit)
+        assert managed_fit.read_bytes() == refit.read_bytes()
+        assert executor.usage().completed == 1
+        with pytest.raises(FileExistsError):
+            engine(managed_plan(str(capture), str(managed_fit)))
+        assert managed_fit.read_bytes() == refit.read_bytes()
+        failed_fit = tmp_path / "failed-fit.json"
+        with pytest.raises(FileNotFoundError):
+            engine(managed_plan(str(tmp_path / "missing.json"), str(failed_fit)))
+        assert not failed_fit.exists()
+    finally:
+        session.shutdown()
+    assert not session.pool_settings
+    with pytest.raises(RuntimeError, match="shutdown"):
+        executor.submit(calibration.compute_roll_pitch_report, capture)
     with survey.open("a", encoding="utf-8") as stream:
         stream.write("\n")
     assert [row["status"] for row in workflow(tmp_path, plans)][2:] == ["invalid"] + [

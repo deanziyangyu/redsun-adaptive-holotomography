@@ -39,7 +39,7 @@ class RotationSession(QtSession):
     }
     rotation: Annotated[AsDevice[PvaRotationMotor], Declare(prefix="TLMCU:")]
     motor_ctrl: AsPresenter[PositionerPresenter]
-    motor_widget: AsView[PositionerView]
+    motor_widget: Annotated[AsView[PositionerView], Declare(title="Positioner")]
 
     def wire(self) -> Iterator[Link]:
         """Connect the built-in jog and stop controls to the presenter."""

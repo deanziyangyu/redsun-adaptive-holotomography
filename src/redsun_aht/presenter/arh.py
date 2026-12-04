@@ -19,6 +19,7 @@ from bluesky import plan_stubs as bps
 from bluesky import preprocessors as bpp
 from bluesky.utils import MsgGenerator  # noqa: TC002
 from redsun import slot
+from redsun.compute import ProcessExecutor  # noqa: TC002 - injected by RedSun
 from redsun.engine.actions import continuous
 from redsun.registry import PlanEntry  # noqa: TC002
 
@@ -43,9 +44,11 @@ from redsun_aht.plans.hand_eye import (
     prismatic_focus_path,
 )
 from redsun_aht.plans.roll_pitch_calibration import (
+    compute_roll_pitch_report,
     fit_roll_pitch_capture,
     preview_roll_pitch_calibration,
     run_roll_pitch_calibration,
+    write_roll_pitch_report,
 )
 from redsun_aht.plans.roll_pitch_workflow import (
     WORKFLOW_LAYER,
@@ -147,9 +150,14 @@ class ArhPresenter:
         self._include_workcell = include_workcell
         self._slar_python = slar_python
         self._slar_environment = slar_environment
+        self._fit_executor: ProcessExecutor | None = None
         self.phase_mode_switch = PhaseModeSwitch()
         self.phase_mode_changed: Callable[[str | None], None] | None = None
         self.preview_frame: Callable[[Mapping[str, Reading[Any]]], None] | None = None
+
+    def setup(self, fit_executor: ProcessExecutor) -> None:
+        """Bind the session-owned executor for offline calibration fits."""
+        self._fit_executor = fit_executor
 
     def _publish_preview(self, key: str, pixels: NDArray[Any]) -> None:
         if self.preview_frame is not None:
@@ -279,7 +287,18 @@ class ArhPresenter:
     ) -> MsgGenerator[str]:
         """Recompute the response and mixed-axis holdout from an existing capture."""
         yield from bps.null()
-        return fit_roll_pitch_capture(Path(capture_path), Path(output_path).resolve())
+        capture = Path(capture_path)
+        output = Path(output_path).resolve()
+        executor = self._fit_executor
+        if executor is None:
+            return fit_roll_pitch_capture(capture, output)
+        # An interrupted fit can be rerun from the saved capture. Do not replay
+        # the worker submission or publish a report after the plan is stopped.
+        yield from bps.clear_checkpoint()
+        (result,) = yield from bps.wait_for(
+            [lambda: executor.run(compute_roll_pitch_report, capture)]
+        )
+        return write_roll_pitch_report(output, result.result())
 
     def roll_pitch_workflow(self, workspace_path: str) -> MsgGenerator[str]:
         """Show validated dependencies for a roll/pitch calibration workspace."""

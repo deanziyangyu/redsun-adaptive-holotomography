@@ -26,18 +26,18 @@ classifiers = [
 # The acquisition application is PVA-only. Channel Access is deliberately absent:
 # no aioca, no caproto, no `*-ioc` services.
 dependencies = [
-  "annotated-types>=0.7,<1",
+  "annotated-types>=0.8,<1",
   "bluesky>=1.15.1,<2",
   "event-model>=1.24,<2",
   "fastcs[epicspva]>=0.14.4",
   "msgspec>=0.21.1,<0.22",
   "numpy>=2,<3",
-  "ophyd-async[pva]==0.21.3",
+  "ophyd-async[pva]==0.21.5",
   "oxiserial==0.4.0",
   "p4p>=4.3.0",
-  "psygnal>=0.16.1,<0.17",
+  "psygnal>=0.17,<0.18",
   "PyYAML>=6.0.2,<7",
-  "redsun[zarr]==0.17.0",
+  "redsun[zarr]==0.18.4",
   "tifffile>=2025.1,<2027",
   "tqdm>=4.66,<5",
   "zarr==3.3.0",
@@ -66,13 +66,13 @@ pyqt = [
   "matplotlib>=3.8,<4",
   "napari[pyqt6]==0.9.2",
   "superqt>=0.9.0",
-  "redsun[pyqt]==0.17.0",
+  "redsun[pyqt]==0.18.4",
 ]
 pyside = [
   "matplotlib>=3.8,<4",
   "napari[pyside6]==0.9.2",
   "superqt>=0.9.0",
-  "redsun[pyside]==0.17.0",
+  "redsun[pyside]==0.18.4",
 ]
 all = [
   "redsun-adaptive-holotomography[camera-mmcore,pyqt]",
