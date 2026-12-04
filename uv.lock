@@ -4288,7 +4288,7 @@ wheels = [
 
 [[package]]
 name = "redsun"
-version = "0.18.4"
+version = "0.18.5"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "annotated-types" },
@@ -4303,9 +4303,9 @@ dependencies = [
     { name = "threadpoolctl" },
     { name = "typing-extensions" },
 ]
-sdist = { url = "https://files.pythonhosted.org/packages/08/24/37ffc8c4891b4e0bc008d0bbfd1bb3ec69adaf39807c9ff7b1e21735c40b/redsun-0.18.4.tar.gz", hash = "sha256:3244ff54a3ae0d562c114f61e4f835c77eda20a11a78e6a2a2fddeddad648bbb", size = 322706, upload-time = "2026-11-26T22:21:21.631Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/8a/40/8fdb465715773798106c303a394e0514edf57fe8a53d568eea02b5237d05/redsun-0.18.5.tar.gz", hash = "sha256:8a5bcedf9019393c3167502e9d8bea065936ae284cb3a58db7d9421a0d6e4e8b", size = 326275, upload-time = "2026-11-30T18:57:38.227Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/9e/7e/1702f827182e2a68ff9158255ecf2bd3379adacdd7ee9fead02bee777353/redsun-0.18.4-py3-none-any.whl", hash = "sha256:d634750d34dc6b3e8472236d283d5bca0fdc2caad7aa8a2068d003d9a1ccc28e", size = 425368, upload-time = "2026-11-26T22:21:20.207Z" },
+    { url = "https://files.pythonhosted.org/packages/4b/a4/9c554f70ba2dc250e53dd4b38e336c5446c9f0a2658c4585d851977056ac/redsun-0.18.5-py3-none-any.whl", hash = "sha256:d649dfb2238a96278a738232db23aa5acb525fe23ad63c85c7f335ee024a23b1", size = 428687, upload-time = "2026-11-30T18:57:36.492Z" },
 ]
 
 [package.optional-dependencies]
@@ -4423,9 +4423,9 @@ requires-dist = [
     { name = "pymmcore", marker = "extra == 'camera-mmcore'", specifier = "==12.5.0.75.0" },
     { name = "pymmcore-plus", marker = "extra == 'camera-mmcore'", specifier = "==0.18.1" },
     { name = "pyyaml", specifier = ">=6.0.2,<7" },
-    { name = "redsun", extras = ["pyqt"], marker = "extra == 'pyqt'", specifier = "==0.18.4" },
-    { name = "redsun", extras = ["pyside"], marker = "extra == 'pyside'", specifier = "==0.18.4" },
-    { name = "redsun", extras = ["zarr"], specifier = "==0.18.4" },
+    { name = "redsun", extras = ["pyqt"], marker = "extra == 'pyqt'", specifier = "==0.18.5" },
+    { name = "redsun", extras = ["pyside"], marker = "extra == 'pyside'", specifier = "==0.18.5" },
+    { name = "redsun", extras = ["zarr"], specifier = "==0.18.5" },
     { name = "redsun-adaptive-holotomography", extras = ["camera-mmcore", "pyqt"], marker = "extra == 'all'" },
     { name = "scipy", marker = "extra == 'offline-idt'", specifier = ">=1.13,<2" },
     { name = "superqt", marker = "extra == 'pyqt'", specifier = ">=0.9.0" },
